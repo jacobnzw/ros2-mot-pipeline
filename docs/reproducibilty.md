@@ -235,8 +235,8 @@ whole config:
 uv run scripts/eval/evaluate_pipeline.py --config <config>
 ```
 
-The detector launch passes a five-second startup delay to bag playback, allowing time for pipeline initialization.
-This delay does not guarantee that the pipeline is ready.
+The detector launch passes a five-second startup delay to bag playback, allowing time for pipeline initialization. This
+delay does not guarantee that the pipeline is ready.
 
 `--config` also accepts a quoted glob pattern matched against directory names in `runs/`, for example
 `--config 'rtx3090*'`. Every matching directory that contains `metadata.yaml` is evaluated in turn. If a config fails,
@@ -255,10 +255,9 @@ It then exports tracker KPIs. Use `--max-workers` to change the number of concur
 
 For offline analysis, combine the evaluated CSVs and sequence frame counts into one Parquet file with
 `uv run python scripts/build_parquet.py --config '*_grid_*'`. The input requirements, schema, timestamp semantics, and
-plotting considerations are documented in [data/README.md](../data/README.md).
-The Parquet builder accepts both per-run CSVs and legacy `kpi_<sequence>.csv` files; it ignores a legacy file if a
-per-run CSV for the same recording exists. Evaluation leaves legacy CSVs in place. The VictoriaMetrics ingestion
-script imports every matching CSV, so remove any duplicate legacy files before ingestion.
+plotting considerations are documented in [data/README.md](../data/README.md). The Parquet builder accepts both per-run
+CSVs and legacy `kpi_<sequence>.csv` files; it ignores a legacy file if a per-run CSV for the same recording exists.
+Evaluation leaves legacy CSVs in place.
 
 For repeated runs of a single sequence, plot per-frame latency and per-run detector frame drops with:
 
@@ -267,51 +266,31 @@ uv run scripts/plot_sequence_variability.py results/variance_0019_results.parque
   --config variance_0019 --sequence 0019 --fps 10
 ```
 
-The script uses the sequence frame count and reconstructs source timestamps using `kitti_to_mcap.py`'s formula.
-`--fps` is the MCAP generation FPS, not the playback rate. The stacked latency plot shows one column per source frame:
-stack height is the number of runs with a sample, and colors show binned latency. Samples are sorted by latency within
-each column, so rows do not represent individual runs; gray cells indicate missing samples. The plot shows the full
-sequence and a detail of its first ten seconds. The accompanying histogram uses the maximum cumulative
+The script uses the sequence frame count and reconstructs source timestamps using `kitti_to_mcap.py`'s formula. `--fps`
+is the MCAP generation FPS, not the playback rate. The stacked latency plot shows one column per source frame: stack
+height is the number of runs with a sample, and colors show binned latency. Samples are sorted by latency within each
+column, so rows do not represent individual runs; gray cells indicate missing samples. The plot shows the full sequence
+and a detail of its first ten seconds. The accompanying histogram uses the maximum cumulative
 `detector_frame_drop_count` from each run, giving one observation per run (10 observations for 10 runs). It summarizes
 the total detector drops per run, not their position or cause. Ensure the MCAP was generated with the specified FPS and
 inspect startup and shutdown effects separately.
 
-The Parquet file must include the original `ros2_timestamp_ns` timeline. CSVs exported before that field was added
-need to be re-exported from their Rerun recordings and the Parquet file rebuilt; legacy CSVs remain readable but their
+The Parquet file must include the original `ros2_timestamp_ns` timeline. CSVs exported before that field was added need
+to be re-exported from their Rerun recordings and the Parquet file rebuilt; legacy CSVs remain readable but their
 timeline fields are null. Re-running evaluation overwrites its existing per-run CSVs and tracker results.
 
-While sequences run, `run_kitti_sequences.py` records device metrics to
-`runs/<config>/eval/device_metrics.csv`. The VictoriaMetrics/Grafana ingestion script imports this CSV when present.
-The runner passes `jetson` or a compact GPU 0 model label to both metadata and the monitor. For PC runs, it removes
-the `NVIDIA` and `GeForce` prefixes and whitespace from the name reported by `nvidia-smi` and lowercases it (for
-example, `NVIDIA GeForce RTX 3090` becomes `rtx3090`). Any non-`jetson` label uses PC monitoring, which samples GPU 0.
-To run the monitor directly for a config, pass its exact metadata hardware label, for example
+While sequences run, `run_kitti_sequences.py` records device metrics to `runs/<config>/eval/device_metrics.csv`. The
+runner passes `jetson` or a compact GPU 0 model label to both metadata and the monitor. For PC runs, it removes the
+`NVIDIA` and `GeForce` prefixes and whitespace from the name reported by `nvidia-smi` and lowercases it (for example,
+`NVIDIA GeForce RTX 3090` becomes `rtx3090`). Any non-`jetson` label uses PC monitoring, which samples GPU 0. To run the
+monitor directly for a config, pass its exact metadata hardware label, for example
 `uv run scripts/monitor.py --hardware rtx3090 --config <config>`. The monitor also accepts `--out-name` and `--freq`.
 Older runs used `rtx3090` in metadata and `pc` in device metrics; the Parquet builder normalizes those device labels.
-
-To start the VictoriaMetrics/Grafana Compose stack and ingest every pipeline KPI CSV, the tracker KPI CSV, and the
-device metrics CSV (when present) for a config:
-
-```shell
-scripts/eval/vm_grafana_ingest.sh <config>
-```
-
-The argument may also be a quoted glob pattern matched against directory names in `runs/`, which ingests every matching
-config (for example, `'rtx3090*'`). Quote the pattern so the shell does not expand it. Matching configs without the
-required KPI CSVs are skipped with a warning; the script fails if none can be ingested. The script waits for both
-services to be ready before importing the CSVs. The stack and persistent Docker volumes remain running after ingestion.
-
-Pass `--ingest-only` to skip starting the Compose stack and only POST the CSVs to an already running VictoriaMetrics at
-`127.0.0.1:8428`:
-
-```shell
-scripts/eval/vm_grafana_ingest.sh --ingest-only 'rtx3090*'
-```
 
 The KPI CSV contains one row per TrackEval summary metric, class, and sequence, including TrackEval's `COMBINED` row,
 with the supplied hardware, precision, and config metadata. Scores remain ratios in `[0, 1]`; count metrics remain
 counts. `scripts/eval/trackeval_to_vm.py runs/<run-id> --hw jetson-orin --precision fp16 --config baseline` can export
-the KPI CSV with these metric label values without importing it.
+the KPI CSV with these metric label values.
 
 Use `--split` for a non-training seqmap and `--classes` to select either or both supported classes.
 
@@ -452,46 +431,51 @@ uv run python scripts/plot_results.py results/results.parquet --effect load-plat
 ```
 
 The first command produces precision-effect figures, comparing FP32 and FP16 for each platform. The second produces
-platform-effect figures, comparing platforms for each precision. The third compares one, two, and four executor
-threads separately for each platform at FP32 precision. The fourth plots FP32 detector drops against replay rate
-for each platform and thread count. Its default uses all sequences; add `--sequence 0019` to plot one sequence
-instead, without overwriting the all-sequence plot. Use `--effect all` to generate all sets; `--sequence` then applies
-only to the load plot. The load-platform figure shows pooled detector inference latency for each platform and replay
-rate at FP32 and two threads. Its panels use common logarithmically spaced bins above 1 ms, a shared symmetric-log
-latency axis (linear below 1 ms), and a shared log-scaled percentage axis; percentages are normalized per panel.
-The load-platform MOT figure compares replay rates at FP32 and two threads, with one column per platform. Its top
-row shows HOTA, IDF1 and MOTP as percentages; its bottom row shows IDSW and Frag as mean counts per class.
-All values use ByteTrack `COMBINED` results macro-averaged across car and pedestrian, with matched sequence inventories.
+platform-effect figures, comparing platforms for each precision. The third compares one, two, and four executor threads
+separately for each platform at FP32 precision. The fourth plots FP32 detector drops against replay rate for each
+platform and thread count. Its default uses all sequences; add `--sequence 0019` to plot one sequence instead, without
+overwriting the all-sequence plot. Use `--effect all` to generate all sets; `--sequence` then applies only to the load
+plot.
+
+The load-platform figure shows pooled detector inference latency for each platform and replay rate at FP32 and two
+threads. Its panels use common logarithmically spaced bins above 1 ms, a shared symmetric-log latency axis (linear below
+1 ms), and a shared log-scaled percentage axis; percentages are normalized per panel.
+
+The load-platform MOT figure compares replay rates at FP32 and two threads, with one column per platform. Its top row
+shows HOTA, IDF1 and MOTP as percentages; its bottom row shows IDSW and Frag as mean counts per class. All values use
+ByteTrack `COMBINED` results macro-averaged across car and pedestrian, with matched sequence inventories.
+
 The load-platform box plot groups pooled inference samples by rate and platform after excluding the first inference
-sample from each recording. Labels in the headroom above the boxes show the maximum excluded latency for each group;
-the labels are not positioned according to those excluded values. The title reports the number excluded per box;
-if counts differ, each label includes its own count.
-The first sample means the earliest exported inference timestamp; it must be unique at millisecond resolution, or
-the plot fails rather than excluding an arbitrary sample. The exporter may use a source-frame timeline instead of
-the inference-completion timeline, so check the recording's timeline before interpreting this as logging order.
-The symmetric-log latency axis starts at zero and is linear below 5 ms. Boxes and whiskers are
-computed from the remaining millisecond values: whiskers extend to the most extreme samples within 1.5 times the
-interquartile range, and points beyond them are shown as outliers. Excluding the first inference does not establish
-that all warmup effects are gone.
-The separate load-platform extremes figures use the full samples and plot timestamps and per-sequence counts for
-samples strictly above the highest p99.5 across the six platform/rate groups, rounded up to whole milliseconds
-(at least 1 ms). Timestamps are seconds from the first observed pipeline scalar in each recording, not from the
-exact replay start. The exporter prefers the `steady_elapsed` timeline, where inference is logged after it completes,
-but can fall back to `ros2_timestamp` (the image timestamp); the Parquet file does not record which timeline was used.
-The selected source recordings should therefore be checked before interpreting elapsed times as logging times. Panel
-annotations count samples whose timestamp matches the first inference timestamp in that recording, including ties at
-millisecond resolution. Histogram bins are 0.1 seconds up to 1 second and progressively wider afterward; the
-elapsed-time axis is symmetric-log.
-The separate sequence-time figure uses the input image's `ros2_timestamp` from each original Rerun recording,
-relative to the first image header timestamp in that sequence's source MCAP. It shows position in the source
-sequence, not wall-clock elapsed replay time, which varies with replay rate. It checks the recording's inference
-samples against the Parquet timestamps and values, and requires the `steady_elapsed` and `ros2_timestamp` timelines.
-By default, recordings are read from `runs/<config>/<run>/recording.rrd` and source bags from
+sample from each recording. Labels in the
+headroom above the boxes show the maximum excluded latency for each group; the labels are not positioned according to
+those excluded values. The title reports the number excluded per box; if counts differ, each label includes its own
+count. The first sample means the earliest exported inference timestamp; it must be unique at millisecond resolution, or
+the plot fails rather than excluding an arbitrary sample. The exporter may use a source-frame timeline instead of the
+inference-completion timeline, so check the recording's timeline before interpreting this as logging order. The
+symmetric-log latency axis starts at zero and is linear below 5 ms. Boxes and whiskers are computed from the remaining
+millisecond values: whiskers extend to the most extreme samples within 1.5 times the interquartile range, and points
+beyond them are shown as outliers. Excluding the first inference does not establish that all warmup effects are gone.
+
+The separate load-platform extremes figures use the full samples and plot timestamps and per-sequence counts for samples
+strictly above the highest p99.5 across the six platform/rate groups, rounded up to whole milliseconds (at least 1 ms).
+Timestamps are seconds from the first observed pipeline scalar in each recording, not from the exact replay start. The
+exporter prefers the `steady_elapsed` timeline, where inference is logged after it completes, but can fall back to
+`ros2_timestamp` (the image timestamp); the Parquet file does not record which timeline was used. The selected source
+recordings should therefore be checked before interpreting elapsed times as logging times. Panel annotations count
+samples whose timestamp matches the first inference timestamp in that recording, including ties at millisecond
+resolution. Histogram bins are 0.1 seconds up to 1 second and progressively wider afterward; the elapsed-time axis is
+symmetric-log.
+
+The separate sequence-time figure uses the input image's `ros2_timestamp` from each original Rerun
+recording, relative to the first image header timestamp in that sequence's source MCAP. It shows position in the source
+sequence, not wall-clock elapsed replay time, which varies with replay rate. It checks the recording's inference samples
+against the Parquet timestamps and values, and requires the `steady_elapsed` and `ros2_timestamp` timelines. By default,
+recordings are read from `runs/<config>/<run>/recording.rrd` and source bags from
 `data/kitti/left_color/training/image_02_mcap/<sequence>/<sequence>.mcap`; override the roots with `--runs-dir` and
 `--sequences-dir`. This additional figure is not included in `--effect all`, which works with the Parquet file alone.
-The first three sets contain three figures at rate 1.0; the precision and platform comparisons use two executor
-threads. End-to-end
-latency percentiles are calculated over samples pooled across all sequences. Detector frame drops are summed
-across sequences after taking the maximum cumulative count per recording. MOT uses ByteTrack's `COMBINED`
-rows, macro-averaged over car and pedestrian; HOTA, IDF1 and MOTP are percentages, while IDSW and Frag are
-mean counts per class. Scores and counts use separate axes.
+
+The first three sets contain three figures at rate 1.0; the precision and platform comparisons use two executor threads.
+End-to-end latency percentiles are calculated over samples pooled across all sequences. Detector frame drops are summed
+across sequences after taking the maximum cumulative count per recording. MOT uses ByteTrack's `COMBINED` rows,
+macro-averaged over car and pedestrian; HOTA, IDF1 and MOTP are percentages, while IDSW and Frag are mean counts per
+class. Scores and counts use separate axes.

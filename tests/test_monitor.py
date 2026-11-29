@@ -1,6 +1,5 @@
 import argparse
 import unittest
-from pathlib import Path
 
 from scripts.monitor import FIELDS, build_parser, get_jetson_stats, hardware_label, make_sample_row, positive_float
 
@@ -68,20 +67,6 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(row["cpu_temp_c"], 42.0)
         self.assertEqual(row["config"], "nightly")
         self.assertEqual(row["hardware"], "jetson")
-
-    def test_victoria_metrics_format_matches_device_csv_columns(self) -> None:
-        importer = Path(__file__).parents[1] / "scripts/eval/vm_grafana_ingest.sh"
-        line = next(
-            line for line in importer.read_text(encoding="utf-8").splitlines() if line.startswith("device_metrics_format=")
-        )
-        rules = [rule.split(":") for rule in line.split('"')[1].split(",")]
-        expected = [["1", "time", "unix_ms"]]
-        expected.extend(
-            [str(index), "metric", field] for index, field in enumerate(FIELDS[1:14], start=2)
-        )
-        expected.extend([["15", "label", "config"], ["16", "label", "hardware"]])
-
-        self.assertEqual(rules, expected)
 
 
 if __name__ == "__main__":

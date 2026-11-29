@@ -155,9 +155,8 @@ and defaults to `1.0`. `--q-depth` sets the keep-last depth for the MCAP image p
 subscription (default `1`). The launch generates a temporary QoS override with best-effort reliability and volatile
 durability to match the detector's sensor-data QoS. Pass `--loop` to loop playback indefinitely; in that mode, the
 runner will not proceed to the next sequence. The `precision` launch argument selects
-`models/yolo/yolo11n_<precision>.onnx` (for example,
-`precision:=FP32` selects `models/yolo/yolo11n_fp32.onnx`). Precision values may be lowercase or uppercase, and the
-selected model file must exist.
+`models/yolo/yolo11n_<precision>.onnx` (for example, `precision:=FP32` selects `models/yolo/yolo11n_fp32.onnx`).
+Precision values may be lowercase or uppercase, and the selected model file must exist.
 
 The C++ SDK fetched by CMake writes Rerun data, but does not install the standalone Rerun viewer/CLI. Install the viewer
 separately, for example with `uv tool install rerun-sdk` (see the
@@ -177,55 +176,30 @@ ROS simulated time. Every Rerun log event is indexed on both `ros2_timestamp` (m
 (elapsed monotonic time since recording initialization). This preserves source-frame alignment while giving looped MCAP
 replays a non-repeating time axis. The same event is logged once with both timeline coordinates.
 
-To export all Rerun scalar samples to VictoriaMetrics and open Grafana, evaluate the config and ingest it (see
-`docs/reproducibilty.md`):
+To evaluate a config and export its Rerun scalar samples and tracker KPIs, run (see
+[reproducibilty.md](reproducibilty.md)):
 
 ```bash
 uv run scripts/eval/evaluate_pipeline.py --config baseline
-scripts/eval/vm_grafana_ingest.sh baseline
 ```
 
-The evaluation writes per-sequence pipeline KPI CSVs and a tracker KPI CSV under `runs/<config>/eval/`, and the ingest
-script starts the Compose services, waits for them to respond, and imports the CSVs into VictoriaMetrics. Pipeline KPI
+The evaluation writes per-sequence pipeline KPI CSVs and a tracker KPI CSV under `runs/<config>/eval/`. Pipeline KPI
 rows have columns
 `timestamp_ms,run,name,hardware,precision,n_threads,rate,sequence,config,value,ros2_timestamp_ns,steady_elapsed_ns` and
-become `pipeline_kpi` samples. The final two columns preserve the original Rerun timelines for analysis; the
-VictoriaMetrics import uses the first ten columns. `evaluate_pipeline.py` takes the label values and rate from the run
-metadata; the standalone exporter's `--hw`, `--precision`, `--n-threads`, `--seq`, and `--config` options default to
-empty strings and its rate to `1.0`. TrackEval rows have columns
-`timestamp_ms,hardware,precision,n_threads,rate,config,tracker,sequence,class,metric,value` and become `mot_kpi` samples
-with values assigned to the metric label keys `hardware`, `precision`, `n_threads`, `rate`, `config`, `tracker`,
-`sequence`, `class`, and `metric`. TrackEval timestamps use the newest detailed-results file modification time; score
-values are ratios in `[0, 1]`, while count metrics remain counts. The run label is the recording directory name. The
-`name` label is the Rerun entity path with leading/trailing slashes removed and remaining slashes replaced with
-underscores, such as `detector_inference_latency_ms` or `tracker_frame_drop_count`. Previously exported CSVs use
-different names; re-evaluate and reingest existing recordings to use the updated dashboard queries. Old VictoriaMetrics
-series retain their old names. You can also run
+the final two columns preserve the original Rerun timelines for analysis. `evaluate_pipeline.py` takes the label values
+and rate from the run metadata; the standalone exporter's `--hw`, `--precision`, `--n-threads`, `--seq`, and `--config`
+options default to empty strings and its rate to `1.0`. TrackEval rows have columns
+`timestamp_ms,hardware,precision,n_threads,rate,config,tracker,sequence,class,metric,value`. TrackEval timestamps use
+the newest detailed-results file modification time; score values are ratios in `[0, 1]`, while count metrics remain
+counts. The run label is the recording directory name. The `name` label is the Rerun entity path with leading/trailing
+slashes removed and remaining slashes replaced with underscores, such as `detector_inference_latency_ms` or
+`tracker_frame_drop_count`. Previously exported CSVs use different names. You can also run
 `uv run scripts/eval/extract_pipeline_kpi.py runs/<run-id>/recording.rrd --hw jetson-orin --precision fp16 --n-threads 1 --seq 0020 --config baseline`
-to export the CSV without importing it.
+to export the CSV directly.
 
 The exporter uses `steady_elapsed` when present, falling back to `ros2_timestamp` for older recordings. It maps elapsed
-time so the final sample is at export time, preserving the spacing between samples and making the recording visible in
-Grafana's current time range. Missing original timelines are exported as empty fields.
-
-The Compose stack uses VictoriaMetrics v1.155.0 and Grafana 12.0.0. The VictoriaMetrics image is pulled on first
-startup. Three provisioned dashboards are available: `Overview` shows pooled detector-inference mean/p50/p95 statistics,
-latency and latency-jitter histograms, and TrackEval `COMBINED` KPIs for the selected config; `Pipeline details`
-provides a detector-latency heatmap, rolling 5-second p50/p95/p99, callback-duration histograms, and
-inter-callback-interval histograms by config and sequence; and `A/B Overview` compares two configs with overlaid
-latency-jitter histograms and side-by-side KPI charts. Automatic refresh is disabled on all three dashboards. Latency
-jitter is shown as the absolute deviation from the trailing 5-second mean. KPI charts use TrackEval's `COMBINED`
-sequence values, while pipeline detail panels can select an individual sequence or all sequences. The Prometheus data
-source uses a 100 ms minimum query interval to retain approximately the original 10 Hz sample resolution for the heatmap
-and histograms. Metrics already stored with the previous `job` or `stage` label keys or metric names without unit
-suffixes are not renamed automatically; reexport and reimport their CSVs to use the `config` and `name` keys and
-unit-suffixed metric names.
-
-VictoriaMetrics data and Grafana state persist in Docker named volumes across container restarts. VictoriaMetrics
-retains data for 31 days. Services bind to localhost only; Grafana's initial local credentials are `admin` / `admin`.
-Change the password in Grafana after the first login; the updated credentials are saved in Grafana's Docker named
-volume. `docker compose down -v` deletes the persisted data, including the saved credentials.
-
+time so the final sample is at export time, preserving the spacing between samples. Missing original timelines are
+exported as empty fields.
 
 To use a system-wide cuDNN installation, set `CUDNN_LIBRARY_DIR` before sourcing the helper. To override the default SDK
 or toolkit locations, set `ONNXRUNTIME_ROOT` or `CUDA_ROOT` first.
