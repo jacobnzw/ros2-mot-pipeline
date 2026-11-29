@@ -1,21 +1,20 @@
 import csv
 import io
 import tempfile
-import unittest
-from contextlib import redirect_stderr
+from contextlib import nullcontext, redirect_stderr
 from pathlib import Path
-from unittest.mock import patch
 
 import pyarrow.parquet as pq
+import pytest
 import yaml
 
 from scripts import build_parquet
 
 
-class BuildParquetTests(unittest.TestCase):
-    def setUp(self) -> None:
+class TestBuildParquet:
+    def setup_method(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
+
         self.root = Path(self.temp.name)
         self.runs = self.root / "runs"
         self.config = self.runs / "example"
@@ -76,65 +75,78 @@ class BuildParquetTests(unittest.TestCase):
         self.write_csv(self.config / "eval" / "device_metrics.csv", [build_parquet.DEVICE_COLUMNS, device_row])
         self.output = self.root / "results.parquet"
 
+    def teardown_method(self) -> None:
+        self.temp.cleanup()
+
     @staticmethod
     def write_csv(path: Path, rows: list[list]) -> None:
         with path.open("w", newline="", encoding="utf-8") as file:
             csv.writer(file).writerows(rows)
 
-    def test_builds_all_sources_in_batches_with_labels_and_nulls(self) -> None:
-        with patch.object(build_parquet, "BATCH_SIZE", 1):
+    def test_builds_all_sources_in_batches_with_labels_and_nulls(self, mocker) -> None:
+        with nullcontext(mocker.patch.object(build_parquet, "BATCH_SIZE", 1)):
             counts = build_parquet.build_parquet(self.runs, "*", self.output)
-        self.assertEqual(counts, {"pipeline": 4, "mot": 1, "hardware": 13, "sequence": 2})
+        assert counts == {"pipeline": 4, "mot": 1, "hardware": 13, "sequence": 2}
         table = pq.read_table(self.output)
-        self.assertEqual(table.schema, build_parquet.SCHEMA)
-        self.assertNotIn("source_hardware", table.column_names)
+        assert table.schema == build_parquet.SCHEMA
+        assert "source_hardware" not in table.column_names
         rows = table.to_pylist()
-        self.assertEqual({row["hardware"] for row in rows}, {"rtx3090"})
+        assert {row["hardware"] for row in rows} == {"rtx3090"}
         pipeline = [r for r in rows if r["source"] == "pipeline"]
-        self.assertEqual([r["sequence"] for r in pipeline], ["0000", "0000", "0001", "0001"])
-        self.assertEqual([r["value"] for r in pipeline], [0.0, 3.0, 0.0, 3.0])
-        self.assertEqual(pipeline[0]["timestamp_ms"], 1000)
+        assert [r["sequence"] for r in pipeline] == ["0000", "0000", "0001", "0001"]
+        assert [r["value"] for r in pipeline] == [0.0, 3.0, 0.0, 3.0]
+        assert pipeline[0]["timestamp_ms"] == 1000
         mot = next(r for r in rows if r["source"] == "mot")
-        self.assertEqual(
-            (mot["sequence"], mot["class"], mot["tracker"], mot["value"]), ("COMBINED", "car", "bytetrack", 0.5)
-        )
+        assert (mot["sequence"], mot["class"], mot["tracker"], mot["value"]) == ("COMBINED", "car", "bytetrack", 0.5)
         hardware = next(r for r in rows if r["source"] == "hardware" and r["metric"] == "cpu_temp_c")
-        self.assertIsNone(hardware["value"])
-        self.assertIsNone(hardware["sequence"])
+        assert hardware["value"] is None
+        assert hardware["sequence"] is None
         lengths = {r["sequence"]: r["value"] for r in rows if r["source"] == "sequence"}
-        self.assertEqual(lengths, {"0000": 154.0, "0001": 447.0})
-        self.assertIsNone(next(r for r in rows if r["source"] == "sequence")["timestamp_ms"])
-        self.assertTrue(all(r["ros2_timestamp_ns"] is None and r["steady_elapsed_ns"] is None for r in rows))
+        assert lengths == {"0000": 154.0, "0001": 447.0}
+        assert next(r for r in rows if r["source"] == "sequence")["timestamp_ms"] is None
+        assert all(r["ros2_timestamp_ns"] is None and r["steady_elapsed_ns"] is None for r in rows)
 
     def test_preserves_nanosecond_timelines_from_new_csv(self) -> None:
         self.write_csv(
             self.pipeline / "kpi_0000.csv",
             [
-                [1000, "run_0000", "metric", "rtx3090", "fp32", 2, 1.0, "0000", "example", 1,
-                 1_798_876_800_123_456_789, 1_234_567_890],
+                [
+                    1000,
+                    "run_0000",
+                    "metric",
+                    "rtx3090",
+                    "fp32",
+                    2,
+                    1.0,
+                    "0000",
+                    "example",
+                    1,
+                    1_798_876_800_123_456_789,
+                    1_234_567_890,
+                ],
                 [2000, "run_0000", "metric", "rtx3090", "fp32", 2, 1.0, "0000", "example", 2, "", ""],
             ],
         )
         build_parquet.build_parquet(self.runs, "*", self.output)
         rows = pq.read_table(self.output).to_pylist()
         sample = next(row for row in rows if row["source"] == "pipeline" and row["sequence"] == "0000")
-        self.assertEqual(sample["ros2_timestamp_ns"], 1_798_876_800_123_456_789)
-        self.assertEqual(sample["steady_elapsed_ns"], 1_234_567_890)
+        assert sample["ros2_timestamp_ns"] == 1_798_876_800_123_456_789
+        assert sample["steady_elapsed_ns"] == 1_234_567_890
         missing = next(
             row
             for row in rows
             if row["source"] == "pipeline" and row["sequence"] == "0000" and row["timestamp_ms"] == 2000
         )
-        self.assertIsNone(missing["ros2_timestamp_ns"])
-        self.assertIsNone(missing["steady_elapsed_ns"])
+        assert missing["ros2_timestamp_ns"] is None
+        assert missing["steady_elapsed_ns"] is None
 
     def test_incomplete_inputs_do_not_replace_existing_output(self) -> None:
         self.output.write_bytes(b"existing")
         (self.pipeline / "kpi_0001.csv").unlink()
-        with self.assertRaisesRegex(ValueError, "pipeline CSV files do not match"):
+        with pytest.raises(ValueError, match="pipeline CSV files do not match"):
             build_parquet.build_parquet(self.runs, "*", self.output)
-        self.assertEqual(self.output.read_bytes(), b"existing")
-        self.assertEqual(list(self.root.glob(".results.parquet.*.tmp")), [])
+        assert self.output.read_bytes() == b"existing"
+        assert list(self.root.glob(".results.parquet.*.tmp")) == []
 
     def test_builds_repeated_runs_and_ignores_superseded_legacy_csv(self) -> None:
         self.write_csv(
@@ -151,12 +163,12 @@ class BuildParquetTests(unittest.TestCase):
         with redirect_stderr(stderr):
             counts = build_parquet.build_parquet(self.runs, "*", self.output)
 
-        self.assertIn("ignoring duplicate legacy", stderr.getvalue())
-        self.assertEqual(counts["pipeline"], 4)
+        assert "ignoring duplicate legacy" in stderr.getvalue()
+        assert counts["pipeline"] == 4
         rows = [row for row in pq.read_table(self.output).to_pylist() if row["source"] == "pipeline"]
         repeats = [row for row in rows if row["sequence"] == "0001"]
-        self.assertEqual({row["run"] for row in repeats}, {"20261110T120000Z_0001", "20261110T120002Z_0001"})
-        self.assertEqual({row["value"] for row in repeats}, {1.0, 2.0})
+        assert {row["run"] for row in repeats} == {"20261110T120000Z_0001", "20261110T120002Z_0001"}
+        assert {row["value"] for row in repeats} == {1.0, 2.0}
 
     def test_preserves_legacy_csv_for_a_distinct_run(self) -> None:
         self.write_csv(
@@ -165,16 +177,14 @@ class BuildParquetTests(unittest.TestCase):
         )
         build_parquet.build_parquet(self.runs, "*", self.output)
         rows = [row for row in pq.read_table(self.output).to_pylist() if row["source"] == "pipeline"]
-        self.assertEqual(
-            {row["run"] for row in rows if row["sequence"] == "0001"}, {"run_0001", "20261110T120000Z_0001"}
-        )
+        assert {row["run"] for row in rows if row["sequence"] == "0001"} == {"run_0001", "20261110T120000Z_0001"}
 
     def test_rejects_per_run_csv_with_mismatched_run_id(self) -> None:
         self.write_csv(
             self.pipeline / "kpi_20261110T120000Z_0001.csv",
             [[1000, "wrong_0001", "metric", "rtx3090", "fp32", 2, 1.0, "0001", "example", 1]],
         )
-        with self.assertRaisesRegex(ValueError, "run ID does not match"):
+        with pytest.raises(ValueError, match="run ID does not match"):
             build_parquet.build_parquet(self.runs, "*", self.output)
 
     def test_detected_gpu_name_is_preserved_across_sources(self) -> None:
@@ -197,26 +207,22 @@ class BuildParquetTests(unittest.TestCase):
 
         build_parquet.build_parquet(self.runs, "*", self.output)
         rows = pq.read_table(self.output).to_pylist()
-        self.assertEqual({row["source"] for row in rows}, {"pipeline", "mot", "hardware", "sequence"})
-        self.assertEqual({row["hardware"] for row in rows}, {label})
+        assert {row["source"] for row in rows} == {"pipeline", "mot", "hardware", "sequence"}
+        assert {row["hardware"] for row in rows} == {label}
 
     def test_rejects_mismatched_labels(self) -> None:
         self.write_csv(
             self.pipeline / "kpi_0000.csv",
             [[1000, "run_0000", "detector_frame_drop_count", "jetson", "fp32", 2, 1.0, "0000", "example", 0]],
         )
-        with self.assertRaisesRegex(ValueError, "hardware does not match"):
+        with pytest.raises(ValueError, match="hardware does not match"):
             build_parquet.build_parquet(self.runs, "*", self.output)
-        self.assertFalse(self.output.exists())
+        assert not (self.output.exists())
 
     def test_missing_hardware_is_reported(self) -> None:
         (self.config / "eval" / "device_metrics.csv").unlink()
         stderr = io.StringIO()
         with redirect_stderr(stderr):
             counts = build_parquet.build_parquet(self.runs, "*", self.output)
-        self.assertEqual(counts["hardware"], 0)
-        self.assertIn("hardware measurements are unavailable", stderr.getvalue())
-
-
-if __name__ == "__main__":
-    unittest.main()
+        assert counts["hardware"] == 0
+        assert "hardware measurements are unavailable" in stderr.getvalue()

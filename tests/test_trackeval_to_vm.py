@@ -1,7 +1,8 @@
 import csv
 import tempfile
-import unittest
 from pathlib import Path
+
+import pytest
 
 from scripts.eval.trackeval_to_vm import (
     KpiSample,
@@ -10,7 +11,7 @@ from scripts.eval.trackeval_to_vm import (
 )
 
 
-class TrackEvalToCsvTests(unittest.TestCase):
+class TestTrackEvalToCsv:
     def test_reads_per_sequence_and_combined_summary_metrics(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             tracker_folder = Path(directory) / "bytetrack"
@@ -30,10 +31,10 @@ class TrackEvalToCsvTests(unittest.TestCase):
 
             samples, files = read_trackeval_samples(Path(directory))
 
-        self.assertEqual(files, [detailed_file])
-        self.assertEqual(len(samples), 2 * 39)
-        self.assertIn(KpiSample("bytetrack", "0019", "car", "HOTA", 0.5), samples)
-        self.assertIn(KpiSample("bytetrack", "COMBINED", "car", "IDF1", 0.6), samples)
+        assert files == [detailed_file]
+        assert len(samples) == 2 * 39
+        assert KpiSample("bytetrack", "0019", "car", "HOTA", 0.5) in samples
+        assert KpiSample("bytetrack", "COMBINED", "car", "IDF1", 0.6) in samples
 
     def test_writes_vm_import_csv_with_all_series_labels(self) -> None:
         sample = KpiSample("bytetrack", "0019", "car", "HOTA", 0.49423)
@@ -51,24 +52,21 @@ class TrackEvalToCsvTests(unittest.TestCase):
             with output_path.open(newline="", encoding="utf-8") as csv_file:
                 rows = list(csv.reader(csv_file))
 
-        self.assertEqual(
-            rows,
+        assert rows == [
             [
-                [
-                    "1798876800000",
-                    "jetson-orin",
-                    "fp16",
-                    "4",
-                    "1.0",
-                    "baseline",
-                    "bytetrack",
-                    "0019",
-                    "car",
-                    "HOTA",
-                    "0.49423",
-                ]
-            ],
-        )
+                "1798876800000",
+                "jetson-orin",
+                "fp16",
+                "4",
+                "1.0",
+                "baseline",
+                "bytetrack",
+                "0019",
+                "car",
+                "HOTA",
+                "0.49423",
+            ]
+        ]
 
     def test_config_defaults_to_empty_csv_column(self) -> None:
         sample = KpiSample("bytetrack", "0019", "car", "HOTA", 0.5)
@@ -78,10 +76,7 @@ class TrackEvalToCsvTests(unittest.TestCase):
             with output_path.open(newline="", encoding="utf-8") as csv_file:
                 row = next(csv.reader(csv_file))
 
-        self.assertEqual(
-            row,
-            ["1798876800000", "", "", "", "1.0", "", "bytetrack", "0019", "car", "HOTA", "0.5"],
-        )
+        assert row == ["1798876800000", "", "", "", "1.0", "", "bytetrack", "0019", "car", "HOTA", "0.5"]
 
     def test_rejects_non_finite_trackeval_values(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -138,9 +133,5 @@ class TrackEvalToCsvTests(unittest.TestCase):
                 + "\n",
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(ValueError, "non-finite value"):
+            with pytest.raises(ValueError, match="non-finite value"):
                 read_trackeval_samples(Path(directory))
-
-
-if __name__ == "__main__":
-    unittest.main()

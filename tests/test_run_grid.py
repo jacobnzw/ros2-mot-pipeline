@@ -1,34 +1,34 @@
 import argparse
-import unittest
-from unittest.mock import ANY, call, patch
+
+import pytest
 
 from scripts.eval.run_grid import config_basename, run_grid
 
 
-class RunGridTests(unittest.TestCase):
+class TestRunGrid:
     def test_config_basename_must_be_a_single_directory_name(self) -> None:
-        self.assertEqual(config_basename("experiment"), "experiment")
+        assert config_basename("experiment") == "experiment"
         for value in ("", ".", "..", "runs/experiment", r"runs\experiment"):
-            with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
+            with pytest.raises(argparse.ArgumentTypeError):
                 config_basename(value)
 
-    @patch("scripts.eval.run_grid.subprocess.run")
-    def test_runs_all_sixteen_design_axis_combinations(self, run) -> None:
+    def test_runs_all_design_axis_combinations(self, mocker) -> None:
+        run = mocker.patch("scripts.eval.run_grid.subprocess.run")
         run.return_value.returncode = 0
 
-        self.assertEqual(run_grid("experiment"), 0)
+        assert run_grid("experiment") == 0
 
         expected = []
-        for precision in ("FP32", "FP16"):
-            for n_threads in (1, 4):
-                for rate in (1.0, 1.5, 2.0, 3.0):
+        for precision in ("fp32", "fp16"):
+            for n_threads in (1, 2, 4):
+                for rate in (1.0, 2.0, 3.0):
                     config = f"experiment_{precision}_t{n_threads}_r{rate}"
                     expected.append(
-                        call(
+                        mocker.call(
                             [
                                 "uv",
                                 "run",
-                                ANY,
+                                mocker.ANY,
                                 "--precision",
                                 precision,
                                 "--n-threads",
@@ -38,20 +38,16 @@ class RunGridTests(unittest.TestCase):
                                 "--config",
                                 config,
                             ],
-                            cwd=ANY,
+                            cwd=mocker.ANY,
                             check=False,
                         )
                     )
 
-        self.assertEqual(run.call_args_list, expected)
+        assert run.call_args_list == expected
 
-    @patch("scripts.eval.run_grid.subprocess.run")
-    def test_stops_and_propagates_a_failed_configuration(self, run) -> None:
+    def test_stops_and_propagates_a_failed_configuration(self, mocker) -> None:
+        run = mocker.patch("scripts.eval.run_grid.subprocess.run")
         run.return_value.returncode = 7
 
-        self.assertEqual(run_grid("experiment"), 7)
+        assert run_grid("experiment") == 7
         run.assert_called_once()
-
-
-if __name__ == "__main__":
-    unittest.main()

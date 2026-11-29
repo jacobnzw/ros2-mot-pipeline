@@ -1,10 +1,10 @@
 import csv
 import tempfile
 import threading
-import unittest
+from contextlib import nullcontext
 from pathlib import Path
-from unittest.mock import patch
 
+import pytest
 import yaml
 
 from scripts.eval import evaluate_pipeline
@@ -12,7 +12,7 @@ from scripts.eval.extract_pipeline_kpi import Sample
 from scripts.eval.trackeval_to_vm import KpiSample
 
 
-class EvaluatePipelineTests(unittest.TestCase):
+class TestEvaluatePipeline:
     def _create_run(self, root: Path, sequences: tuple[str, ...]) -> Path:
         run_dir = root / "runs" / "baseline"
         gt_folder = root / "dataset" / "training"
@@ -47,7 +47,7 @@ class EvaluatePipelineTests(unittest.TestCase):
         )
         return metadata_path
 
-    def test_config_glob_evaluates_every_matching_run_and_reports_failures(self) -> None:
+    def test_config_glob_evaluates_every_matching_run_and_reports_failures(self, mocker) -> None:
         results = {"pipeline_kpi_csvs": [], "tracker_kpi_csv": Path("tracker_kpi.csv")}
         with tempfile.TemporaryDirectory() as directory:
             runs_dir = Path(directory)
@@ -63,21 +63,21 @@ class EvaluatePipelineTests(unittest.TestCase):
                 return results
 
             with (
-                patch("sys.argv", ["evaluate_pipeline.py", "--config", "rtx*"]),
-                patch.object(evaluate_pipeline, "RUNS_DIR", runs_dir),
-                patch.object(evaluate_pipeline, "_build_driver") as build_driver,
+                nullcontext(mocker.patch("sys.argv", ["evaluate_pipeline.py", "--config", "rtx*"])),
+                nullcontext(mocker.patch.object(evaluate_pipeline, "RUNS_DIR", runs_dir)),
+                nullcontext(mocker.patch.object(evaluate_pipeline, "_build_driver")) as build_driver,
             ):
                 build_driver.return_value.execute.side_effect = execute
 
-                self.assertEqual(evaluate_pipeline._main(), 1)
+                assert evaluate_pipeline._main() == 1
 
             build_driver.assert_called_once_with(4)
             evaluated = [
                 call.kwargs["inputs"]["metadata_path"] for call in build_driver.return_value.execute.call_args_list
             ]
-            self.assertEqual(evaluated, [runs_dir / "rtx_a" / "metadata.yaml", runs_dir / "rtx_b" / "metadata.yaml"])
+            assert evaluated == [runs_dir / "rtx_a" / "metadata.yaml", runs_dir / "rtx_b" / "metadata.yaml"]
 
-    def test_config_single_name_evaluates_only_that_run(self) -> None:
+    def test_config_single_name_evaluates_only_that_run(self, mocker) -> None:
         results = {"pipeline_kpi_csvs": [], "tracker_kpi_csv": Path("tracker_kpi.csv")}
         with tempfile.TemporaryDirectory() as directory:
             runs_dir = Path(directory)
@@ -85,25 +85,25 @@ class EvaluatePipelineTests(unittest.TestCase):
                 (runs_dir / name).mkdir()
                 (runs_dir / name / "metadata.yaml").touch()
             with (
-                patch("sys.argv", ["evaluate_pipeline.py", "--config", "baseline"]),
-                patch.object(evaluate_pipeline, "RUNS_DIR", runs_dir),
-                patch.object(evaluate_pipeline, "_build_driver") as build_driver,
+                nullcontext(mocker.patch("sys.argv", ["evaluate_pipeline.py", "--config", "baseline"])),
+                nullcontext(mocker.patch.object(evaluate_pipeline, "RUNS_DIR", runs_dir)),
+                nullcontext(mocker.patch.object(evaluate_pipeline, "_build_driver")) as build_driver,
             ):
                 build_driver.return_value.execute.return_value = results
 
-                self.assertEqual(evaluate_pipeline._main(), 0)
+                assert evaluate_pipeline._main() == 0
 
             build_driver.return_value.execute.assert_called_once_with(
                 ["pipeline_kpi_csvs", "tracker_kpi_csv"],
                 inputs={"metadata_path": runs_dir / "baseline" / "metadata.yaml"},
             )
 
-    def test_config_without_match_is_an_error(self) -> None:
+    def test_config_without_match_is_an_error(self, mocker) -> None:
         with tempfile.TemporaryDirectory() as directory:
             with (
-                patch("sys.argv", ["evaluate_pipeline.py", "--config", "nomatch*"]),
-                patch.object(evaluate_pipeline, "RUNS_DIR", Path(directory)),
-                self.assertRaises(SystemExit),
+                nullcontext(mocker.patch("sys.argv", ["evaluate_pipeline.py", "--config", "nomatch*"])),
+                nullcontext(mocker.patch.object(evaluate_pipeline, "RUNS_DIR", Path(directory))),
+                pytest.raises(SystemExit),
             ):
                 evaluate_pipeline._main()
 
@@ -112,11 +112,11 @@ class EvaluatePipelineTests(unittest.TestCase):
             metadata_path = self._create_run(Path(directory), ())
             metadata = evaluate_pipeline.run_metadata(metadata_path)
 
-            self.assertEqual(metadata.config, "baseline")
-            self.assertEqual(metadata.config_dir, metadata_path.parent)
-            self.assertEqual(metadata.n_threads, 2)
-            self.assertEqual(metadata.rate, 1.5)
-            self.assertEqual(metadata.trackeval_gt, metadata_path.parent / "eval")
+            assert metadata.config == "baseline"
+            assert metadata.config_dir == metadata_path.parent
+            assert metadata.n_threads == 2
+            assert metadata.rate == 1.5
+            assert metadata.trackeval_gt == metadata_path.parent / "eval"
 
     def test_metadata_still_reads_legacy_label_fields(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -128,8 +128,8 @@ class EvaluatePipelineTests(unittest.TestCase):
 
             metadata = evaluate_pipeline.run_metadata(metadata_path)
 
-            self.assertEqual(metadata.config, "baseline")
-            self.assertEqual(metadata.config_dir, metadata_path.parent)
+            assert metadata.config == "baseline"
+            assert metadata.config_dir == metadata_path.parent
 
     def test_metadata_defaults_missing_playback_rate_to_one(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -140,7 +140,7 @@ class EvaluatePipelineTests(unittest.TestCase):
 
             metadata = evaluate_pipeline.run_metadata(metadata_path)
 
-            self.assertEqual(metadata.rate, 1.0)
+            assert metadata.rate == 1.0
 
     def test_metadata_reads_legacy_thread_num(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -151,7 +151,7 @@ class EvaluatePipelineTests(unittest.TestCase):
 
             metadata = evaluate_pipeline.run_metadata(metadata_path)
 
-            self.assertEqual(metadata.n_threads, 2)
+            assert metadata.n_threads == 2
 
     def test_metadata_rejects_invalid_playback_rate(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -160,7 +160,7 @@ class EvaluatePipelineTests(unittest.TestCase):
             metadata_content["rate"] = 0
             metadata_path.write_text(yaml.safe_dump(metadata_content), encoding="utf-8")
 
-            with self.assertRaisesRegex(ValueError, "rate.*finite number greater than zero"):
+            with pytest.raises(ValueError, match="rate.*finite number greater than zero"):
                 evaluate_pipeline.run_metadata(metadata_path)
 
     def test_recording_jobs_discover_sequences_from_run_directory_names(self) -> None:
@@ -170,10 +170,10 @@ class EvaluatePipelineTests(unittest.TestCase):
 
             jobs = list(evaluate_pipeline.recording_job(metadata))
 
-            self.assertEqual([job.sequence for job in jobs], ["0018", "0019"])
-            self.assertTrue(all(job.recording_path.is_file() for job in jobs))
+            assert [job.sequence for job in jobs] == ["0018", "0019"]
+            assert all(job.recording_path.is_file() for job in jobs)
 
-    def test_hamilton_runs_both_branches_and_evaluates_predictions_once(self) -> None:
+    def test_hamilton_runs_both_branches_and_evaluates_predictions_once(self, mocker) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             metadata_path = self._create_run(root, ("0019", "0018", "0019"))
@@ -205,20 +205,28 @@ class EvaluatePipelineTests(unittest.TestCase):
                 return []
 
             with (
-                patch.object(evaluate_pipeline.extract_pipeline_kpi, "read_latency_samples", side_effect=read_samples),
-                patch.object(
-                    evaluate_pipeline.extract_tracker_preds_to_kitti,
-                    "read_tracks",
-                    side_effect=read_predictions,
+                nullcontext(
+                    mocker.patch.object(
+                        evaluate_pipeline.extract_pipeline_kpi, "read_latency_samples", side_effect=read_samples
+                    )
+                ),
+                nullcontext(
+                    mocker.patch.object(
+                        evaluate_pipeline.extract_tracker_preds_to_kitti,
+                        "read_tracks",
+                        side_effect=read_predictions,
+                    )
                 ) as read_tracks,
-                patch.object(evaluate_pipeline.run_trackeval, "run_trackeval") as run_eval,
-                patch.object(
-                    evaluate_pipeline.trackeval_to_vm,
-                    "read_trackeval_samples",
-                    return_value=(
-                        [KpiSample("bytetrack", "0018", "car", "HOTA", 0.5)],
-                        [detail_file],
-                    ),
+                nullcontext(mocker.patch.object(evaluate_pipeline.run_trackeval, "run_trackeval")) as run_eval,
+                nullcontext(
+                    mocker.patch.object(
+                        evaluate_pipeline.trackeval_to_vm,
+                        "read_trackeval_samples",
+                        return_value=(
+                            [KpiSample("bytetrack", "0018", "car", "HOTA", 0.5)],
+                            [detail_file],
+                        ),
+                    )
                 ),
             ):
                 results = evaluate_pipeline._build_driver(2).execute(
@@ -227,38 +235,32 @@ class EvaluatePipelineTests(unittest.TestCase):
                 )
 
             run_eval.assert_called_once()
-            self.assertEqual(run_eval.call_args.kwargs["sequences"], ["0018", "0019"])
-            self.assertEqual(read_tracks.call_count, 2)
-            self.assertEqual(
-                {call.args[0].parent.name for call in read_tracks.call_args_list},
-                {"20261110T120001Z_0018", "20261110T120002Z_0019"},
-            )
-            self.assertEqual(
-                run_eval.call_args.kwargs["gt_folder"],
-                metadata_path.parent / "eval",
-            )
+            assert run_eval.call_args.kwargs["sequences"] == ["0018", "0019"]
+            assert read_tracks.call_count == 2
+            assert {call.args[0].parent.name for call in read_tracks.call_args_list} == {
+                "20261110T120001Z_0018",
+                "20261110T120002Z_0019",
+            }
+            assert run_eval.call_args.kwargs["gt_folder"] == metadata_path.parent / "eval"
             pipeline_csvs = results["pipeline_kpi_csvs"]
-            self.assertEqual(len(pipeline_csvs), 3)
-            self.assertEqual(
-                {path.name for path in pipeline_csvs},
-                {"kpi_20261110T120000Z_0019.csv", "kpi_20261110T120001Z_0018.csv", "kpi_20261110T120002Z_0019.csv"},
-            )
+            assert len(pipeline_csvs) == 3
+            assert {path.name for path in pipeline_csvs} == {
+                "kpi_20261110T120000Z_0019.csv",
+                "kpi_20261110T120001Z_0018.csv",
+                "kpi_20261110T120002Z_0019.csv",
+            }
             for path in pipeline_csvs:
                 with path.open(newline="", encoding="utf-8") as csv_file:
                     row = next(csv.reader(csv_file))
-                    self.assertEqual(row[1], path.stem.removeprefix("kpi_"))
-                    self.assertEqual(float(row[9]), sample_values[row[1]])
-            self.assertTrue(results["tracker_kpi_csv"].is_file())
+                    assert row[1] == path.stem.removeprefix("kpi_")
+                    assert float(row[9]) == sample_values[row[1]]
+            assert results["tracker_kpi_csv"].is_file()
             with pipeline_csvs[0].open(newline="", encoding="utf-8") as csv_file:
                 pipeline_row = next(csv.reader(csv_file))
-                self.assertEqual(pipeline_row[5], "2")
-                self.assertEqual(pipeline_row[8], "baseline")
+                assert pipeline_row[5] == "2"
+                assert pipeline_row[8] == "baseline"
             with results["tracker_kpi_csv"].open(newline="", encoding="utf-8") as csv_file:
                 tracker_row = next(csv.reader(csv_file))
-                self.assertEqual(tracker_row[3], "2")
-                self.assertEqual(tracker_row[5], "baseline")
-            self.assertTrue((metadata_path.parent / "eval" / "trackers" / "bytetrack" / "data" / "0018.txt").is_file())
-
-
-if __name__ == "__main__":
-    unittest.main()
+                assert tracker_row[3] == "2"
+                assert tracker_row[5] == "baseline"
+            assert (metadata_path.parent / "eval" / "trackers" / "bytetrack" / "data" / "0018.txt").is_file()

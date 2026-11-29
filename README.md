@@ -7,7 +7,8 @@ pipeline behaves on a high-end PC versus a Jetson Orin NX 16GB.
 
 <p align="center">
   <img src="results/figures/rerun_viewer_demo.jpg" alt="ReRun Viewer Demo" height="500">
-  <figcaption align="center"><em>Replaying recorded data in ReRun Viewer on KITTI Tracking sequence 0019.</em></figcaption>
+  <figcaption align="center"><em>Replaying recorded data in ReRun Viewer on KITTI Tracking sequence
+  0019.</em></figcaption>
 </p>
 
 
@@ -72,8 +73,8 @@ A detailed write-up with experimental setup, figures and analysis lives in [`doc
 
 ### ROS2 Pipeline
 
-Both detector and tracker wrapped in their own separate `ComposableNodeContainer` launched as `ComposableNodeContainer`
-as defined in [`launch/detector_test.launch.py`](launch/detector_test.launch.py).
+Both detector and tracker wrapped in their own separate `ComposableNode` launched as `ComposableNodeContainer` as
+defined in [`launch/detector_test.launch.py`](launch/detector_test.launch.py).
 
 ```mermaid
 flowchart LR
@@ -174,6 +175,20 @@ KPIs (pipeline, MOT, device) for the entire experiment grid and was used to prod
   uv run python scripts/build_parquet.py --config 'my_grid_*' -o results/results.parquet
   uv run python scripts/plot_results.py results/results.parquet --output-dir results/figures
   ```
+
+### Run Tests
+
+The Python test suite uses pytest. Run the full suite from the repository root:
+
+```sh
+uv run pytest
+```
+
+Run an individual test module by passing its path, for example:
+
+```sh
+uv run pytest tests/test_plot_sequence_variability.py
+```
 
 Further setup details and evaluation options are documented in `docs/`.
 
