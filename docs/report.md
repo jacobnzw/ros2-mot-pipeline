@@ -29,7 +29,11 @@ needed to include timing information with each detection to measure the end-to-e
 private interface, I consider it an acceptable compromise. For public facing interfaces, standard ROS2 message types
 would be preferred.
 
-### Detector: YOLO11n
+I ensured the connection uses zero-copy by using `msg::TimedDetection2DArray::UniquePtr` for the messages, setting
+`use_intra_process_comms=True` for both `ComposableNodes` in the launch file, and ultimately by checking the address of
+published detections matches the address of the received ones in the tracker callback via debug logs.
+
+### Detector: [YOLO11n](https://arxiv.org/pdf/2412.14790)
 
 The detector component relies on an ONNX export of YOLO11n loaded into an ONNX Runtime (ORT) session. For export, I used
 an image resolution `(352, 1216)` as that's the closest multiple of `32` to the original resolution `(375, 1242)` of
@@ -45,10 +49,11 @@ After preprocessing, the image is fed into the ORT session for inference, produc
 to the tracker.
 
 The model has the following input, output and parameter specifications:
-```
-Input tensor: [1, 3, 352, 1216]
-Output tensor: [1, 84, 8778]
-Parameters: 2,660,180
+
+```text
+Input tensor:   [1, 3, 352, 1216]
+Output tensor:  [1, 84, 8778]
+Parameters:     2,660,180
 ```
 
 The 84 comes from the number of COCO class confidences plus 4 bounding box parameters (objectness is integrated into the
@@ -56,88 +61,103 @@ confidence scores in YOLO11). YOLO11's detection head operates on three feature-
 Since the model is anchor-free, every grid cell produces exactly one candidate:
 
 | Scale | Grid size | Candidates |
-|-------|-----------|------------|
+| ----- | --------- | ---------- |
 | stride 8 (P3) | 352/8 × 1216/8 = **44 × 152** | 6,688 |
 | stride 16 (P4) | 352/16 × 1216/16 = **22 × 76** | 1,672 |
 | stride 32 (P5) | 352/32 × 1216/32 = **11 × 38** | 418 |
 | **Total** | | **8,778** |
 
+### Tracker: [ByteTrack](https://arxiv.org/pdf/2110.06864)
 
-### Tracker: ByteTrack
+ByteTrack can be seen as a relatively lightweight post-processing step that links 2D object detections across time into
+tracks. At each time step, the newly arrived set of detections is associated to the existing tracks. The state of each
+track carries center position, aspect ratio and height, as well as their velocities
 
-TODO: Describe ByteTrack settings and how it links detections across frames.
+$$
+(x,\ y,\ a,\ h,\ \dot{x},\ \dot{y},\ \dot{a},\ \dot{h})
+$$
 
+and is updated using a Kalman filter with constant velocity motion model, where detections act as measurements. New
+tracks are created from detections that can't be associated to any past existing tracks. The assignments themselves are
+computed using an iterative linear assignment problem solver, relying on a saturated distance measure `c = 1 - IoU`
+(between 0 and 1) and a tunnable `match_threshold` to determine the matches. The IoU is computed between the track's
+bounding box and the detection box.
 
-TODO: How I set up QoS policies for the ROS2 nodes
+I used default settings for ByteTrack threshold parameters, with only the `track_buffer` and `frame_rate` adjusted to
+KITTI's 10 Hz.
 
-TODO: How I measured latency for each frame (steady clocks via rclcpp)
-
-
-## Latency Measurement
-```python
-start_event = torch.cuda.Event(enable_timing=True)
-start_event.record()
-```
-For `start_event.record()` queues a marker on the current CUDA stream; it doesn’t start a CPU stopwatch. If
-Python/Ultralytics takes time before queuing GPU work, the stream can sit idle after that marker. That idle gap can
-therefore appear in the event interval. The events measure stream elapsed time, not just the sum of GPU kernels. If your
-goal is kernel-only time, use a profiler; if your goal is how long model(input) takes to return with GPU work complete,
-your synchronized `perf_counter` timing is the clearer metric.
-
-`DataLoader` gives you a CPU tensor, and Ultralytics’ prediction path moves tensor inputs to the model’s device. Leaving
-that transfer inside `model(input)` means your wall-clock measurement includes it. Move it to CUDA yourself only if you
-deliberately want to exclude host-to-device transfer, and do so before starting the timer.
-
-Hence wall-clock CPU time is preferred using `time.perf_counter()`, this is per-Frame inference-call latency
-```python
-# ...
-
-torch.cuda.synchronize()  # Wait for the GPU to finish any current work
-start_time = time.perf_counter()
-
-_ = model(input, verbose=False)  # GPU works ...
-
-torch.cuda.synchronize()  # Wait for the GPU to finish
-latency_ms = (time.perf_counter() - start_time) * 1000
-
-# ...
+```cpp
+struct ByteTrackerOptions {
+  float high_threshold      = 0.25f;    // detections above this take part in the first association
+  float low_threshold       = 0.1f;     // (low, high) detections only rescue existing tracks
+  float new_track_threshold = 0.25f;    // minimum score to start a new track
+  float match_threshold     = 0.8f;     // max (1 - IoU) cost in the first association
+  int track_buffer          = 10;       // frames a lost track is kept for re-identification
+  float frame_rate          = 10.0f;
+  bool fuse_score           = true;     // weight IoU by detection confidence
+};
 ```
 
-On CUDA, the synchronized `perf_counter()` timing waits for the call’s GPU work to finish, so it captures more than just
-GPU kernel time: it includes CPU work inside `model(...)` and any input transfer Ultralytics performs there. It excludes
-KITTI loading and resizing, which happen before the timed call.
+### QoS Profiles
 
-**For a meaningful Jetson comparison**, run the same script and metric on both devices with
+Since the transmission of detections to tracker is very efficient, and the tracker has much higher latency than the
+detector, I decided to fix the QoS on both ends to `rclcpp::SensorDataQoS().keep_last(1)`. Instead, I parametrized the
+inter-process comms from the `ros2 bag play` to the detector. The subscription on the detector side was set to
+`rclcpp::SensorDataQoS().keep_last(q_depth)`, with tunnable `--q_depth` flag in
+[launch/detector_test.launch.py](launch/detector_test.launch.py) and
+[scripts/eval/run_kitti_sequences.py](scripts/eval/run_kitti_sequences.py), which ultimately has an effect on total
+number of frame drops (see below).
 
-- the same model weights,
-- KITTI frames,
-- resolution,
-- precision, and
-- warmup count.
+Since the bag player's default QoS profile is `RELIABLE` with `KEEP_ALL` history, it will try to deliver all samples to
+subscribers, but the subscriber with `SensorDataQoS` profile effectively downgrades the connection to `BEST_EFFORT`,
+thus doesn't request retransmissions. Using this setup I aim to get closer to a more realistic live sensor behavior.
 
-Keep the Jetson power mode and thermal conditions consistent, and label the result “inference-call latency,” not
-“GPU-only latency.” Your per-frame median and p95 are useful; repeat the benchmark in multiple runs to see how much the
-results vary.
-
-
-## Throuput vs Latency
-
-| Metric | Definition | Favored by |
-|--------|-----------|------------|
-| **Latency** | Time from request arrival → response (per-request) | Small batch (1), fewer concurrent requests |
-| **Throughput** | Total requests/tokens processed per second | Large batch, many concurrent requests |
-
-The core mechanism: A GPU's parallelism only helps if you feed it parallel work. Batch size is the primary lever:
-
-- **Batch size 1** → lowest per-request latency, but GPU is underutilized → low throughput
-- **Large batch size** → GPU is saturated, throughput maximized, but each request waits for the batch to complete →
-  higher per-request latency
-
-The relationship is **nonlinear**: going from batch 1→8 can give ~8× throughput with ~2× latency penalty, but 8→32 might
-only give 2× more throughput with 5× more latency (diminishing returns as you hit the compute-bound regime).
+In sum, the detector receives each image at most once. If a UDP packet is lost in transit, that image frame is simply
+gone — same behavior as if the publisher were truly best-effort. The "reliable" machinery is in place but idle for that
+reader.
 
 
-## Warmp Up & Latency
+### Latency Measurement
+
+*TODO: How I measured latency for each frame (steady clocks via rclcpp)*
+
+#### Clocks: Wall, Steady, and ROS time
+
+- **System/wall time** (`std::chrono::system_clock`) represents calendar time. Network Time Protocol (NTP) synchronizes
+  a computer's clock with time servers. NTP corrections are adjustments that compensate for differences between the
+  computer's clock and the reference time; they can gradually speed up or slow down the clock, or occasionally step it
+  forward or backward. Manual changes or virtualization can also adjust wall time. Use it for real-world timestamps, not
+  for measuring elapsed time.
+- **Steady time** (`std::chrono::steady_clock` or `RCL_STEADY_TIME`) is monotonic: wall-clock corrections do not make it
+  go backward. Its epoch is unspecified, so its values are not calendar timestamps. Use differences between readings for
+  timeouts, durations, and latency measurements.
+- **ROS time** (`RCL_ROS_TIME`) follows system time unless a ROS time source is active, commonly `/clock` when
+  `use_sim_time` is enabled. Simulated time can pause, run at a different rate, or jump forward or backward (for
+  example, when a simulation starts, resets, or seeks). It may be zero before the first simulated clock value; check
+  whether ROS time is active and whether the timestamp is valid before relying on it.
+
+An **epoch** is the arbitrary origin from which a clock measures time.
+
+The *arbitrary* epoch is a **fundamental property of monotonic clocks** at the OS/POSIX level, and every language that
+exposes one inherits it. The C++ standard is just mirroring what POSIX already says. While `std::chrono::system_clock`
+typically uses the **Unix epoch (January 1, 1970)**, `steady_clock` is designed to be monotonic and immune to system
+clock adjustments, so its zero point is often the system boot time or the process start time.
+
+The reason the epoch must be unspecified is practical: there's no universally meaningful "zero" for a monotonic counter.
+The only contract is that the value **never decreases** and **differences between two readings are valid durations** —
+the absolute value is meaningless.
+
+Clock values with different types or epochs are not interchangeable: a steady-clock value is not a date, and timestamps
+from separate simulation runs should not be compared or subtracted as though they shared an origin. Use a consistent
+clock for elapsed-time calculations, and account for ROS-time jumps when maintaining timers or state across simulation
+resets.
+
+
+**Sim Time**
+
+`use_sim_time:=True` makes the `node->get_clock() ` read the timestamps from the `/clock` topic.
+
+**Warmp Up & Latency**
 
 The first inference calls after creating an ONNX Runtime (ORT) session are often slower than steady-state calls. Session
 creation loads and checks the model, configures execution providers, and may perform graph optimizations; some work is
@@ -157,70 +177,8 @@ survive process exit; they disappear when cleared or evicted. A machine reboot c
 not persistent disk caches.
 
 
-## QoS: Bag Player --> Detector 
 
-```shell
-> ros2 topic info /camera/image_raw/compressed --verbose                                      
-Type: sensor_msgs/msg/CompressedImage
-
-Publisher count: 1
-
-Node name: rosbag2_player
-Node namespace: /
-Topic type: sensor_msgs/msg/CompressedImage
-Topic type hash: RIHS01_15640771531571185e2efc8a100baf923961a4d15d5569652e6cb6691e8e371a
-Endpoint type: PUBLISHER
-GID: 01.0f.58.b3.0e.eb.be.8d.00.00.00.00.00.00.14.03
-QoS profile:
-  Reliability: RELIABLE
-  History (Depth): UNKNOWN
-  Durability: VOLATILE
-  Lifespan: Infinite
-  Deadline: Infinite
-  Liveliness: AUTOMATIC
-  Liveliness lease duration: Infinite
-```
-
-The `History (Depth): UNKNOWN` means the publisher's history policy is `KEEP_ALL`, so that every sample it publishes is
-retained in the writer's history until all matched readers have received it.
-
-
-## What each means in isolation
-
-**RELIABLE** (publisher side): The DDS writer keeps samples in its history cache, periodically announces what it has via
-`HEARTBEAT` submessages, and retransmits whatever the reader reports missing via `ACKNACK`. It's analogous to TCP —
-delivery is confirmed, lost fragments are resent. Cost: extra traffic, latency spikes under loss, and a bounded window
-(if the cache overflows with `KEEP_LAST depth 10`, old samples are evicted and *can* be lost despite "reliable").
-
-**BEST_EFFORT** (publisher side): The writer sends each sample once and forgets it. No heartbeats, no retransmissions,
-no tracking of what the reader received. If a UDP fragment is lost, the whole sample is dropped at the reader. Analogous
-to UDP. Lower latency, lower overhead, but silent loss.
-
-## What happens with RELIABLE pub → BEST_EFFORT sub
-
-The key insight: **the subscriber's requested reliability downgrades the connection.** From the MathWorks docs:
-
-> "If a publisher is set to 'reliable', and a subscriber is set to 'besteffort', the publisher treats that connection as
-> only requiring 'besteffort', and does not confirm delivery."
-
-Concretely at the DDS layer:
-
-1. The writer still *can* retransmit (it maintains its history cache because it's a RELIABLE writer).
-2. But the reader, being BEST_EFFORT, **never sends `ACKNACK`** — it doesn't ask for retransmissions.
-3. So in practice, **no retransmissions happen for that reader**. Each sample is effectively delivered once, just like a
-   true best-effort connection.
-4. The writer may still send `HEARTBEAT` submessages (it doesn't know per-reader whether they'll respond), but with no
-   `ACKNACK` coming back, nothing is resent.
-
-**Net effect:** your detector receives each image at most once. If a UDP packet is lost in transit, that image frame is
-simply gone — same behavior as if the publisher were truly best-effort. The "reliable" machinery is in place but idle
-for that reader.
-
-
-
-
-
-# Experiment Design & Protocol
+## Experiment Design & Protocol
 
 Primary goal
 
@@ -229,32 +187,33 @@ Primary goal
 > sequence.**
 
 
-## Platforms
+### Platforms
 
-### PC
+#### PC
+
 The term "PC" refers to the following platform spec:
 
 | Specification | Details |
-|:--------------|:--------|
+| :------------ | :------ |
 | Motherboard | ASUS ROG STRIX B650E-I GAMING WIFI |
 | RAM | 64GB DDR5 |
 | CPU | AMD Ryzen 9 7950X3D |
 | GPU | MSI RTX 3090 Gaming X Trio, 24GB VRAM |
 | Environment | WSL2 Ubuntu 24.04 |
 
-
 ### Jetson
+
 The term "Jetson" refers to the following platform spec:
 
 | Specification | Details |
-|:--------------|:--------|
+| :------------ | :------ |
 | Provider | [cloudjetson.com](https://cloudjetson.com) |
 | Board | [Forecr DSBOARD-ORNX](https://www.forecr.io/products/carrier-board-dsboard-ornx) |
 | SoM | [Orin NX 16GB](https://developer.download.nvidia.com/assets/embedded/secure/jetson/orin_nx/docs/Jetson_Orin_NX_DS-10712-001_v0.5.pdf?t=eyJscyI6ImdzZW8iLCJsc2QiOiJodHRwczovL3d3dy5nb29nbGUuY29tLyJ9&__token__=exp=1795098195~hmac=6608dc0c3a6e12b451eff756aa386069c42e3a6587d145723ce2caac2e037f4e) |
 | Power mode | `MAXN_SUPER` |
 
 | Host Environment | Version |
-|:--------------|:--------|
+| :--------------- | :------ |
 | JetPack | 7.2.1 |
 | Jetson Linux | 39.2.1 |
 | CUDA | 13.2 |
@@ -263,6 +222,7 @@ The term "Jetson" refers to the following platform spec:
 
 The runtime environment was a Docker container built via
 [`jetson-containers`](https://github.com/dusty-nv/jetson-containers/tree/master) with
+
 ```shell
 CUDA_VERSION=13.2 jetson-containers build \
   --name=ros2-mot-jazzy \
@@ -271,7 +231,7 @@ CUDA_VERSION=13.2 jetson-containers build \
 ```
 
 
-## Run Configurations
+### Run Configurations
 
 I ran (2 x 3 x 3 = 18) design configurations on both platforms using the `scripts/run_grid.py` defined as Cartesian
 product of the following axes:
@@ -282,16 +242,16 @@ THREAD_COUNTS = (1, 2, 4)
 RATES = (1.0, 2.0, 3.0)
 ```
 
-## Measured KPIs
+### Measured KPIs
 
 All logging was done via ReRun into an *.rrd files for easy viewing.
 
-### Hardware
+#### Hardware
 
 Hardware resource usage and sensor readings were measured to contextualize pipeline performance:
 
 | Resource / sensor | Notes |
-|:------------------|:------|
+| :---------------- | :---- |
 | CPU utilization | Utilization during replay |
 | GPU utilization | Utilization during replay |
 | Memory usage | System and GPU memory consumption, where available |
@@ -301,42 +261,41 @@ Hardware resource usage and sensor readings were measured to contextualize pipel
 Sensor availability and measurement scope may differ between the PC and Jetson. On PC, I relied on `psutils` and on
 Jetson I used [`jetson-stats`](https://github.com/rbonghi/jetson_stats).
 
-### ROS2 Pipeline
+#### ROS2 Pipeline
 
 I measured and logged the following pipeline KPIs
 
 | KPI | Notes |
-|:----|:------|
+| :-- | :---- |
 | `pipeline/end_to_end_latency_ms` | Time since the executor ran the detector's `imageCallback` to the end of tracker's `detectionsCallback`; measures end-to-end responsiveness. The time the frame travelled from the MCAP player to the detector node is thus excluded. |
-| `detector/callback_interval_ms`  | Time between consecutive detector callback starts; indicates the effective processing cadence. |
-| `detector/callback_duration_ms`  | Elapsed time for the detector callback, including preprocessing and inference. |
-| `detector/preprocessing_latency_ms`  | Time spent preparing the image input for the model. |
-| `detector/inference_latency_ms`  | Time spent running model inference. |
-| `detector/frame_drop_count`  | Cumulative number of input frames dropped or skipped by the detector. |
+| `detector/callback_interval_ms` | Time between consecutive detector callback starts; indicates the effective processing cadence. |
+| `detector/callback_duration_ms` | Elapsed time for the detector callback, including preprocessing and inference. |
+| `detector/preprocessing_latency_ms` | Time spent preparing the image input for the model. |
+| `detector/inference_latency_ms` | Time spent running model inference. |
+| `detector/frame_drop_count` | Cumulative number of input frames dropped or skipped by the detector. |
 | `tracker/callback_interval_ms` | Time between consecutive tracker callback starts; indicates the effective tracking cadence. |
 | `tracker/callback_duration_ms` | Elapsed time for the tracker callback. |
 | `tracker/association_latency_ms` | Time spent associating detections with existing tracks. |
 | `tracker/active_tracks` | Number of tracks currently active during processing. |
 | `tracker/frame_drop_count` | Cumulative number of frames dropped or skipped by the tracker. |
 
-
-### Multi-Object Tracking
+#### Multi-Object Tracking
 
 The resulting 2D tracks were also logged to compute the following MOT KPIs using
 [`TrackEval`](https://github.com/JonathonLuiten/TrackEval) utilty:
 
-|KPI | Notes |
-|:---|:------|
+| KPI | Notes |
+| :-- | :---- |
 | **HOTA** | Higher-Order Tracking Accuracy |
 | **MOTP** | Multi-Object Tracking Precision |
 | **IDF1** | ID switch F1 score |
 | **Frag** (Fragmentations) | Times a tracked object becomes untracked then re-tracked |
 | **IDSW** (ID Switches) | Identity changes between consecutive frames |
 
-More
+For more detailed breakdown of MOT KPIs see Appendix below.
 
+### Questions
 
-### Questions 
 Given the platforms, the run configurations and the measured KPIs, the following questions about the ROS2 MOT pipeline
 performance were analysed:
 
@@ -356,20 +315,9 @@ performance were analysed:
 
 Each of these questions are further elaborated on in the Results section.
 
+## Results
 
-
-
-# Results
-
-<!-- Aspects:
-- Latency:
-   - Metrics: e2e_{p50,p95,p99} [ms]
-- Frame drops:
-   - Metrics: total frames dropped [count]
-- MOT:
-   - Metrics: HOTA, IDF1, MOTP, IDSW, Frag [%] -->
-
-## Execution-Time Variability
+### Execution-Time Variability
 
 Execution times vary due to OS scheduling and hardware load, affecting latency and frame drops.
 
@@ -399,7 +347,7 @@ with depth 10 and 20. With depth 20, every frame is processed by at least one ru
   <figcaption align="center"><em> Latency and frame drop variability with queue depth 20. </em></figcaption>
 </p>
 
-## Executor Threading Effect
+### Executor Threading Effect
 <!-- Fix: rate=1.0, sequences="all", precision=FP32 Switch: *platform* -->
 <!-- bar chart per aspect: bar group by metric, bar per *n_threads*; -->
 
@@ -427,7 +375,7 @@ With these results in mind, it seems that using 2 threads is generally a good ba
 
 
 
-## Platform Effect
+### Platform Effect
 <!-- Fix: rate=1.0, threads=2, sequences="all" Switch: *precision* -->
 <!-- bar chart per aspect: bar group by metric, bar per *platform* -->
 
@@ -476,7 +424,7 @@ slightly higher HOTA, IDF1 scores but, in terms of the other KPIs, the differenc
 
 
 
-## Load Effect
+### Load Effect
 <!-- Fix: precision=FP32 # higher latency model Switch: *platform*, *sequences="all"* # could select a particular
 sequence Parameter: threads -->
 <!-- Line plot: X rate, Y total dropped frames; one line per thread count -->
@@ -516,9 +464,7 @@ the p95 detector latency ~35 ms translates to slightly below 30 Hz.
 
 ![Load x Platform: MOT KPIs](../results/figures/load_platform_mot.svg)
 
-
-
-## Deployment Effect
+### Deployment Effect
 
 Fix: n_threads=2, rate=1.0, sequences="all"
 
@@ -527,8 +473,7 @@ deployments: {PC FP32, Jetson FP16}
 - [ ] *bar chart per aspect: bar group by metric, bar for deployment*
 - [ ] *Or make this a paragraph in precision effect section? It's more comfortable to compare visually here though.*
 
-
-## Resource Consumption
+### Resource Consumption
 
 I only measured the overall system resouce usage while the pipeline was running - not resources of the process itself.
 Due to that, it still at least makes sense to report power usage on Jetson.
@@ -542,12 +487,12 @@ Due to that, it still at least makes sense to report power usage on Jetson.
   tracker.*
 - [ ] *Repeated runs on single sequence to characterize variability.*
 
-
 ## Appendix
 
 ### Multi-Object Tracking Metrics
 
 ### CLEAR Metrics
+
 The two core metrics are
 | Metric | What it measures | Formula |
 |--------|-----------------|---------|
