@@ -44,7 +44,9 @@ TrackerComponent::TrackerComponent(const rclcpp::NodeOptions &options) : Node("t
   metrics::initialize_rerun(get_parameter("recording_path").as_string());
 
   // SUBSCRIPTION for detection messages
-  // Separate callback group to allow parallel execution with detector component in MultiThreaded executor
+  // Separate callback group to allow parallel execution with detector's callback in MultiThreaded executor
+  // is not strictly necessary as the detector and tracker callbacks run in separate nodes, which is enough to permit
+  // parallel execution.
   const auto detections_topic = get_parameter("detections_topic").as_string();
   const auto qos_sub = rclcpp::SensorDataQoS().keep_last(1);
   rclcpp::SubscriptionOptions sub_opts;

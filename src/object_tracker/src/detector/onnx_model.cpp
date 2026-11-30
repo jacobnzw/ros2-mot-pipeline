@@ -127,8 +127,7 @@ InferenceResult OnnxModel::infer(const cv::Mat &bgr_image) {
   resized.copyTo(letterboxed(cv::Rect(left, top, resized_width, resized_height)));
 
   // The image reader returns BGR bytes; exported ONNX model expects RGB float
-  // values normalized to [0, 1]. OpenCV stores these pixels as interleaved HWC
-  // data.
+  // values normalized to [0, 1]. OpenCV stores these pixels as interleaved HWC data.
   cv::Mat input_blob;
   cv::dnn::blobFromImage(letterboxed, input_blob,
                          1.0 / 255.0, // scale pixel values to [0, 1]
@@ -151,8 +150,7 @@ InferenceResult OnnxModel::infer(const cv::Mat &bgr_image) {
                                                       input_shape.data(), input_shape.size());
 
   // Run() accepts arrays of input/output names and tensors. The session matches
-  // each name to the corresponding graph input or output and executes the
-  // graph.
+  // each name to the corresponding graph input or output and executes the graph.
   std::vector<const char *> output_name_pointers;
   output_name_pointers.reserve(output_names_.size());
   for (const auto &name : output_names_) {

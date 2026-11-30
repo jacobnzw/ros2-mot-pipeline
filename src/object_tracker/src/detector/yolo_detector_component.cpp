@@ -120,8 +120,7 @@ vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inf
       }
     }
 
-    // Non-Maximum Suppression: filter out BBs that have
-    // the IoU (w/ highest confidence box) < nms_threshold
+    // Non-Maximum Suppression: filter out BBs that have the IoU (w/ highest confidence box) < nms_threshold
     std::vector<int> retained_indices;
     cv::dnn::NMSBoxes(boxes, scores, static_cast<float>(confidence_threshold), static_cast<float>(nms_threshold),
                       retained_indices);
@@ -277,7 +276,6 @@ void YoloDetectorComponent::imageCallback(const sensor_msgs::msg::CompressedImag
 
   try {
     // Model inference: run the incomming image through the YOLO detector
-    // TODO: Can we just do w/o the cv_bridge? Move to infer()
     const auto cv_ptr = cv_bridge::toCvCopy(msg, sensor_msgs::image_encodings::BGR8);
     const auto inference = model_->infer(cv_ptr->image);
 

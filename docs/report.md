@@ -1,101 +1,76 @@
 # Report
 
-## Image Preprocessing
-**Letterboxing** is a preprocessing step that resizes an image **while preserving its aspect ratio**, then pads the
-remaining space (top/bottom or left/right) with a neutral fill value to reach the model's fixed input dimensions.
+## Architecture
 
-**Why it's needed:** Most models (e.g. YOLO) expect a fixed square input like 640×640. A naive `cv2.resize()` to that
-size would **distort** the image — stretching or squishing objects — which degrades detection accuracy.
+The MOT pipeline is architected as two `ComposableNode` launched in a `ComposableNodeContainer`. This achieves
+modularity while at the same time enabling zero-copy communication from detector to tracker. Modularity enables us to
+swap out detector and tracker independently from each other, which is useful in experimental stages, when we're still
+not settled on the detection model or tracker.
 
-**How it works:**
+When detector and tracker are deployed as composable nodes (components) they are packaged as shared library plugins
+rather than standalone executables, which allows both to run in the same single container process and thus benefit from
+*intra*-process communication via shared memory. This reduces overhead and latency compared to having each component
+deployed as a node in a separate process, which would necessitate *inter*-process communication with copy and
+(de)serialization overhead.
 
-1. Compute the scale factor: `scale = min(target_h / src_h, target_w / src_w)`
-2. Resize the image by that factor (aspect ratio preserved)
-3. Create a canvas of the target size filled with a padding value
-4. Paste the resized image centered on the canvas
-
-**The padding value** is typically a neutral gray — **114** (used by YOLOv8/Ultralytics) or **127** — chosen so that
-after normalization (e.g. dividing by 255 and scaling to [-1, 1]) the padded pixels map to **zero activation**, meaning
-they carry no semantic information the model would mistake for real content. A padded pixel at 0 contributes nothing to
-the dot products in the first conv layer, so the model effectively ignores it.
+```mermaid
+flowchart LR
+    A["MCAP Player"] --> B["Detector node<br/>YOLO11n"]
+  subgraph Container["Composable Node Container"]
+    B
+    C["Tracker node<br/>ByteTrack"]
+  end
+    B -->|"TimedDetection2DArray.msg<br/>Zero-Copy"| C["Tracker node<br/>ByteTrack"]
+    C -->|"TrackedObjectArray.msg"| D["ReRun<br>recording.rrd"]
 ```
-x_normalized = (x / 255.0 - 0.5) * 2.0   
+
+To transmit detections to tracker I chose to define my own message type, `TimedDetection2DArray.msg`, mainly because I
+needed to include timing information with each detection to measure the end-to-end pipeline latency. Since this is a
+private interface, I consider it an acceptable compromise. For public facing interfaces, standard ROS2 message types
+would be preferred.
+
+### Detector: YOLO11n
+
+The detector component relies on an ONNX export of YOLO11n loaded into an ONNX Runtime (ORT) session. For export, I used
+an image resolution `(352, 1216)` as that's the closest multiple of `32` to the original resolution `(375, 1242)` of
+KITTI Tracking images.
+
+I follow the standard practice in object detection pipelines and first letterbox the input images to fit the model's
+expected input tensor shape. Letterboxing is a preprocessing step that resizes an image while preserving its aspect
+ratio, then pads the remaining space (top/bottom or left/right) with a neutral fill value to reach the model's fixed
+input dimensions. This is preferred over naive `cv2.resize()` as that would **distort** the image — stretching or
+squishing objects — which would degrade detection accuracy.
+
+After preprocessing, the image is fed into the ORT session for inference, producing raw detections that are then passed
+to the tracker.
+
+The model has the following input, output and parameter specifications:
+```
+Input tensor: [1, 3, 352, 1216]
+Output tensor: [1, 84, 8778]
+Parameters: 2,660,180
 ```
 
-**Trade-off vs. simple resize:**
+The 84 comes from the number of COCO class confidences plus 4 bounding box parameters (objectness is integrated into the
+confidence scores in YOLO11). YOLO11's detection head operates on three feature-map scales (w/ strides 8, 16, 32). ⁠
+Since the model is anchor-free, every grid cell produces exactly one candidate:
 
-| | Letterbox | Simple Resize |
-|---|---|---|
-| Aspect ratio | Preserved | Distorted |
-| Compute cost | Slightly higher (padding is "wasted" pixels) | All pixels are useful |
-| Object geometry | Faithful | Skewed |
-
-The small accuracy gain from letterboxing is usually negligible for most applications, but it's the standard in object
-detection pipelines (YOLO, SSD, etc.) because it avoids the geometric distortion that can shift bounding box
-predictions.
-
+| Scale | Grid size | Candidates |
+|-------|-----------|------------|
+| stride 8 (P3) | 352/8 × 1216/8 = **44 × 152** | 6,688 |
+| stride 16 (P4) | 352/16 × 1216/16 = **22 × 76** | 1,672 |
+| stride 32 (P5) | 352/32 × 1216/32 = **11 × 38** | 418 |
+| **Total** | | **8,778** |
 
 
-## Multi-Object Tracking Metrics
+### Tracker: ByteTrack
 
-## CLEAR Metrics
-The two core metrics are
-| Metric | What it measures | Formula |
-|--------|-----------------|---------|
-| **MOTA** | Overall accuracy (detection + association) | $1 - \frac{FN + FP + IDSW}{GT}$ |
-| **MOTP** | Localization precision only | $\frac{\sum IoU_{matched}}{TP}$ |
+TODO: Describe ByteTrack settings and how it links detections across frames.
 
-The CLEAR family in `trackeval` also reports:
-| Sub-metric | Meaning |
-|---|---|
-| **MT** (Mostly Tracked) | # GT tracks tracked >80% of their lifetime |
-| **PT** (Partially Tracked) | # GT tracks tracked 20–80% |
-| **ML** (Mostly Lost) | # GT tracks tracked <20% |
-| **Frag** (Fragmentations) | Times a tracked object becomes untracked then re-tracked |
-| **IDSW** (ID Switches) | Identity changes between consecutive frames |
-| **FP / FN** | Total false positives / false negatives |
-| **CLR_Recall / CLR_Precision** | Fraction of GT detected / fraction of detections that are correct |
-| **MTR / PTR / MLR** | MT, PT, ML expressed as ratios of total GT tracks |
-| **FAR** (False Alarm Rate) | FP per frame |
-| **MODA** | $1 - FN/GT$ (accuracy without ID switches) |
-| **sMOTA / MOTAL** | Variants that exclude or re-weight certain error types |
 
-## HOTA (Higher Order Tracking Accuracy)
-is widely considered the superior and more balanced metric for evaluating Multi-Object Tracking (MOT) compared to **MOTA
-(Multi-Object Tracking Accuracy)** because it equally weights detection and association accuracy. While **MOTA** is
-heavily biased toward detection performance (explaining over 99% of its score variance based on detection alone) and
-only measures "first-order" association (identity switches between consecutive frames), **HOTA** measures "higher-order"
-association across the entire video sequence.
+TODO: How I set up QoS policies for the ROS2 nodes
 
-The localization threshold $\alpha$ is the minimum Intersection over Union (IoU) required for a predicted box and a
-ground-truth box in the same frame to count as a match. For example, with $\alpha=0.5$, their IoU must be at least
-$0.5$. A higher threshold requires tighter box alignment. HOTA computes its sub-metrics at multiple thresholds and
-averages the results, so it reflects performance at both looser and stricter localization requirements.
-
-At localization threshold $\alpha$, 
-$$
-\text{DetA}_{\alpha} = \text{TP}_{\alpha}/(\text{TP}_{\alpha}+\text{FN}_{\alpha}+\text{FP}_{\alpha})
-$$.
-
-$\text{AssA}_{\alpha}$ is the average, over true-positive matches, of their association Jaccard scores:
-$$
-\text{AssA}_{\alpha} = \frac{1}{|\text{TP}_{\alpha}|}\sum_{c \in \text{TP}_{\alpha}}
-\frac{|\text{TPA}(c)|}{|\text{TPA}(c)|+|\text{FNA}(c)|+|\text{FPA}(c)|}
-$$. 
-Here, $c$ denotes one particular true-positive match at threshold $\alpha$: a ground-truth detection paired with a predicted detection in the same frame. For that match, consider the ground-truth trajectory and predicted trajectory it links across the sequence. $\text{TPA}(c)$ counts detections where this same trajectory pair is matched; $\text{FNA}(c)$ counts detections from the ground-truth trajectory not matched to that predicted trajectory; and $\text{FPA}(c)$ counts detections from the predicted trajectory not matched to that ground-truth trajectory. These counts give match $c$ its own association Jaccard score: consistent trajectory pairing raises the score, while switches or mismatches add errors and lower it. Averaging the score over all true-positive matches gives $\text{AssA}_{\alpha}$.
-
-Key differences include:
-
-*   **Balanced Scoring**: **HOTA** decomposes into **DetA** (Detection Accuracy) and **AssA** (Association Accuracy), 
-    combining them via the geometric mean: $$\text{HOTA}_{\alpha} = \sqrt{\text{DetA}_{\alpha} \cdot \text{AssA}_{\alpha}}.$$ This prevents a tracker from achieving a high score by merely detecting objects well while failing to maintain consistent IDs.
-                                                                                              
-*   **Localization**: **HOTA** incorporates localization accuracy directly into its sub-metrics, whereas **MOTA**
-    requires a separate metric (**MOTP**) to measure localization, making **HOTA** a more comprehensive single-score
-    evaluation.
-*   **Human Alignment**: Studies show **HOTA** aligns significantly better with human visual assessment (agreeing with
-    human evaluators ~61.6% of the time vs. 38.4% for **MOTA**), making it the current standard for benchmarking
-    state-of-the-art tracking algorithms.
-
+TODO: How I measured latency for each frame (steady clocks via rclcpp)
 
 
 ## Latency Measurement
@@ -133,6 +108,7 @@ GPU kernel time: it includes CPU work inside `model(...)` and any input transfer
 KITTI loading and resizing, which happen before the timed call.
 
 **For a meaningful Jetson comparison**, run the same script and metric on both devices with
+
 - the same model weights,
 - KITTI frames,
 - resolution,
@@ -145,6 +121,7 @@ results vary.
 
 
 ## Throuput vs Latency
+
 | Metric | Definition | Favored by |
 |--------|-----------|------------|
 | **Latency** | Time from request arrival → response (per-request) | Small batch (1), fewer concurrent requests |
@@ -238,13 +215,6 @@ Concretely at the DDS layer:
 **Net effect:** your detector receives each image at most once. If a UDP packet is lost in transit, that image frame is
 simply gone — same behavior as if the publisher were truly best-effort. The "reliable" machinery is in place but idle
 for that reader.
-
-### Practical implication for your bag playback
-
-Since `rosbag2` plays back at a controlled rate (not a high-frequency live sensor), the probability of packet loss on
-localhost is negligible. The RELIABLE→BEST_EFFORT downgrade is effectively a non-issue here — you won't lose frames. You
-don't need the YAML override unless you're playing back over a lossy network or at very high rates where the DDS history
-cache could overflow.
 
 
 
@@ -357,9 +327,13 @@ The resulting 2D tracks were also logged to compute the following MOT KPIs using
 
 |KPI | Notes |
 |:---|:------|
-| HOTA | Higher-Order Tracking Accuracy |
-| IDF1 | ID switch F1 score |
-| MOTP | Multi-Object Tracking Precision |
+| **HOTA** | Higher-Order Tracking Accuracy |
+| **MOTP** | Multi-Object Tracking Precision |
+| **IDF1** | ID switch F1 score |
+| **Frag** (Fragmentations) | Times a tracked object becomes untracked then re-tracked |
+| **IDSW** (ID Switches) | Identity changes between consecutive frames |
+
+More
 
 
 ### Questions 
@@ -567,3 +541,64 @@ Due to that, it still at least makes sense to report power usage on Jetson.
 - [ ] *No observed effect on frame drop counts when increasing the QoS queue depth > 1 in the detections handoff to the
   tracker.*
 - [ ] *Repeated runs on single sequence to characterize variability.*
+
+
+## Appendix
+
+### Multi-Object Tracking Metrics
+
+### CLEAR Metrics
+The two core metrics are
+| Metric | What it measures | Formula |
+|--------|-----------------|---------|
+| **MOTA** | Overall accuracy (detection + association) | $1 - \frac{FN + FP + IDSW}{GT}$ |
+| **MOTP** | Localization precision only | $\frac{\sum IoU_{matched}}{TP}$ |
+
+The CLEAR family in `trackeval` also reports:
+| Sub-metric | Meaning |
+|---|---|
+| **MT** (Mostly Tracked) | # GT tracks tracked >80% of their lifetime |
+| **PT** (Partially Tracked) | # GT tracks tracked 20–80% |
+| **ML** (Mostly Lost) | # GT tracks tracked <20% |
+| **Frag** (Fragmentations) | Times a tracked object becomes untracked then re-tracked |
+| **IDSW** (ID Switches) | Identity changes between consecutive frames |
+| **FP / FN** | Total false positives / false negatives |
+| **CLR_Recall / CLR_Precision** | Fraction of GT detected / fraction of detections that are correct |
+| **MTR / PTR / MLR** | MT, PT, ML expressed as ratios of total GT tracks |
+| **FAR** (False Alarm Rate) | FP per frame |
+| **MODA** | $1 - FN/GT$ (accuracy without ID switches) |
+| **sMOTA / MOTAL** | Variants that exclude or re-weight certain error types |
+
+### HOTA (Higher Order Tracking Accuracy)
+is widely considered the superior and more balanced metric for evaluating Multi-Object Tracking (MOT) compared to **MOTA
+(Multi-Object Tracking Accuracy)** because it equally weights detection and association accuracy. While **MOTA** is
+heavily biased toward detection performance (explaining over 99% of its score variance based on detection alone) and
+only measures "first-order" association (identity switches between consecutive frames), **HOTA** measures "higher-order"
+association across the entire video sequence.
+
+The localization threshold $\alpha$ is the minimum Intersection over Union (IoU) required for a predicted box and a
+ground-truth box in the same frame to count as a match. For example, with $\alpha=0.5$, their IoU must be at least
+$0.5$. A higher threshold requires tighter box alignment. HOTA computes its sub-metrics at multiple thresholds and
+averages the results, so it reflects performance at both looser and stricter localization requirements.
+
+At localization threshold $\alpha$, 
+$$
+\text{DetA}_{\alpha} = \text{TP}_{\alpha}/(\text{TP}_{\alpha}+\text{FN}_{\alpha}+\text{FP}_{\alpha})
+$$.
+
+$\text{AssA}_{\alpha}$ is the average, over true-positive matches, of their association Jaccard scores:
+$$
+\text{AssA}_{\alpha} = \frac{1}{|\text{TP}_{\alpha}|}\sum_{c \in \text{TP}_{\alpha}}
+\frac{|\text{TPA}(c)|}{|\text{TPA}(c)|+|\text{FNA}(c)|+|\text{FPA}(c)|}
+$$. 
+Here, $c$ denotes one particular true-positive match at threshold $\alpha$: a ground-truth detection paired with a predicted detection in the same frame. For that match, consider the ground-truth trajectory and predicted trajectory it links across the sequence. $\text{TPA}(c)$ counts detections where this same trajectory pair is matched; $\text{FNA}(c)$ counts detections from the ground-truth trajectory not matched to that predicted trajectory; and $\text{FPA}(c)$ counts detections from the predicted trajectory not matched to that ground-truth trajectory. These counts give match $c$ its own association Jaccard score: consistent trajectory pairing raises the score, while switches or mismatches add errors and lower it. Averaging the score over all true-positive matches gives $\text{AssA}_{\alpha}$.
+
+Key differences include:
+
+- **Balanced Scoring**: **HOTA** decomposes into **DetA** (Detection Accuracy) and **AssA** (Association Accuracy), 
+    combining them via the geometric mean: $$\text{HOTA}_{\alpha} = \sqrt{\text{DetA}_{\alpha} \cdot \text{AssA}_{\alpha}}.$$ This prevents a tracker from achieving a high score by merely detecting objects well while failing to maintain consistent IDs.
+- **Localization**: **HOTA** incorporates localization accuracy directly into its sub-metrics, whereas **MOTA** requires
+  a separate metric (**MOTP**) to measure localization, making **HOTA** a more comprehensive single-score evaluation.
+- **Human Alignment**: Studies show **HOTA** aligns significantly better with human visual assessment (agreeing with
+  human evaluators ~61.6% of the time vs. 38.4% for **MOTA**), making it the current standard for benchmarking
+  state-of-the-art tracking algorithms.
