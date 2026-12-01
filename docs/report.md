@@ -119,64 +119,23 @@ reader.
 
 ### Latency Measurement
 
-*TODO: How I measured latency for each frame (steady clocks via rclcpp)*
+I made sure to use steady time (via `rclcpp:Clock(RCL_STEADY_TIME)`) to measure the latencies, as it is monotonic:
+wall-clock corrections do not make it go backward.
 
-#### Clocks: Wall, Steady, and ROS time
-
-- **System/wall time** (`std::chrono::system_clock`) represents calendar time. Network Time Protocol (NTP) synchronizes
-  a computer's clock with time servers. NTP corrections are adjustments that compensate for differences between the
-  computer's clock and the reference time; they can gradually speed up or slow down the clock, or occasionally step it
-  forward or backward. Manual changes or virtualization can also adjust wall time. Use it for real-world timestamps, not
-  for measuring elapsed time.
-- **Steady time** (`std::chrono::steady_clock` or `RCL_STEADY_TIME`) is monotonic: wall-clock corrections do not make it
-  go backward. Its epoch is unspecified, so its values are not calendar timestamps. Use differences between readings for
-  timeouts, durations, and latency measurements.
-- **ROS time** (`RCL_ROS_TIME`) follows system time unless a ROS time source is active, commonly `/clock` when
-  `use_sim_time` is enabled. Simulated time can pause, run at a different rate, or jump forward or backward (for
-  example, when a simulation starts, resets, or seeks). It may be zero before the first simulated clock value; check
-  whether ROS time is active and whether the timestamp is valid before relying on it.
-
-An **epoch** is the arbitrary origin from which a clock measures time.
-
-The *arbitrary* epoch is a **fundamental property of monotonic clocks** at the OS/POSIX level, and every language that
-exposes one inherits it. The C++ standard is just mirroring what POSIX already says. While `std::chrono::system_clock`
-typically uses the **Unix epoch (January 1, 1970)**, `steady_clock` is designed to be monotonic and immune to system
-clock adjustments, so its zero point is often the system boot time or the process start time.
-
-The reason the epoch must be unspecified is practical: there's no universally meaningful "zero" for a monotonic counter.
-The only contract is that the value **never decreases** and **differences between two readings are valid durations** —
-the absolute value is meaningless.
-
-Clock values with different types or epochs are not interchangeable: a steady-clock value is not a date, and timestamps
-from separate simulation runs should not be compared or subtracted as though they shared an origin. Use a consistent
-clock for elapsed-time calculations, and account for ROS-time jumps when maintaining timers or state across simulation
-resets.
-
-
-**Sim Time**
-
-`use_sim_time:=True` makes the `node->get_clock() ` read the timestamps from the `/clock` topic.
-
-**Warmp Up & Latency**
+#### Warmp Up & Latency
 
 The first inference calls after creating an ONNX Runtime (ORT) session are often slower than steady-state calls. Session
 creation loads and checks the model, configures execution providers, and may perform graph optimizations; some work is
 deferred until the first runs. Warm-up runs can trigger lazy kernel/provider initialization, memory and buffer
 allocation, GPU context setup, and (depending on the execution provider and model) compilation or algorithm selection.
-These one-time costs are then mostly avoided on later inferences, reducing and stabilizing their latency. Warm-up inputs
-should use the same shapes and execution path expected in production; dynamic shapes may require warming each relevant
-shape.
+These one-time costs are then mostly avoided on later inferences, reducing and stabilizing their latency.
 
-What is warmed is primarily the **runtime and execution path**, not the model's learned parameters. ORT does not change
-the weights. Runtime/provider state, allocated buffers, hardware state, and possibly OS file pages become warm; the
-exact pieces depend on the execution provider. There is no single universal “warm-up cache.”
+What is warmed is primarily the runtime/provider state, allocated buffers, hardware state, and possibly OS file pages
+become warm; the exact pieces depend on the execution provider. There is no single universal “warm-up cache.” Most
+in-memory ORT and provider state is lost when the process (or session/context) is destroyed, so a new process may again
+incur first-run costs.
 
-Most in-memory ORT and provider state is lost when the process (or session/context) is destroyed, so a new process may
-again incur first-run costs. Disk-backed compilation or engine caches, if explicitly enabled, and the OS page cache may
-survive process exit; they disappear when cleared or evicted. A machine reboot clears volatile memory and GPU state, but
-not persistent disk caches.
-
-
+This helps explain why the first few frames processed by the YOLO detector have increased latency.
 
 ## Experiment Design & Protocol
 
@@ -185,7 +144,6 @@ Primary goal
 > **Quantify the latency distribution and tracking-quality impact of moving a production-style ROS2 multi-object
 > tracking pipeline from a high-end PC (RTX 3090) to a Jetson, under controlled MCAP replay of a real tracking
 > sequence.**
-
 
 ### Platforms
 
@@ -201,7 +159,7 @@ The term "PC" refers to the following platform spec:
 | GPU | MSI RTX 3090 Gaming X Trio, 24GB VRAM |
 | Environment | WSL2 Ubuntu 24.04 |
 
-### Jetson
+#### Jetson
 
 The term "Jetson" refers to the following platform spec:
 
@@ -307,7 +265,7 @@ performance were analysed:
 - **Load Effect:**
   - How do latency distributions and frame-drop counts scale with rate (1.0 / 2.0 / 3.0)?
   - At what point does the pipeline saturate on each platform?
-- **Load x Platform Interaction:** Does the Jetson degrade more sharply than the PC as rate increases?
+  - Does the Jetson degrade more sharply than the PC as rate increases?
 - **Deployment Effect:**
   - What's the MOT performance delta against PC @ FP32 baseline when I move the MOT pipeline to Jetson @ FP16 precision?
 - **Resource Consumption:** What's the CPU / GPU utilisation, memory, and power / temperature under the different
@@ -372,9 +330,6 @@ vice versa on PC, which would make sense if frame drops increase the likelihood 
 With these results in mind, it seems that using 2 threads is generally a good balance for both platforms and I thus kept
 `n_threads=2` in the following experiments.
 
-
-
-
 ### Platform Effect
 <!-- Fix: rate=1.0, threads=2, sequences="all" Switch: *precision* -->
 <!-- bar chart per aspect: bar group by metric, bar per *platform* -->
@@ -401,10 +356,7 @@ higher HOTA, IDF1 and MOTP scores, where higher is better, as well as lower IDSW
 
 ![Platform Effect: MOT KPIs](../results/figures/platform_effect_mot.svg)
 
-
-
-
-## Precision Effect
+### Precision Effect
 <!-- Fix: rate=1.0, threads=2, sequences="all" Switch: *platform* -->
 <!-- bar chart per aspect: bar group by metric, bar per *precision*; -->
 
@@ -422,8 +374,6 @@ slightly higher HOTA, IDF1 scores but, in terms of the other KPIs, the differenc
 
 ![Precision Effect: MOT KPIs](../results/figures/precision_effect_mot.svg)
 
-
-
 ### Load Effect
 <!-- Fix: precision=FP32 # higher latency model Switch: *platform*, *sequences="all"* # could select a particular
 sequence Parameter: threads -->
@@ -437,7 +387,6 @@ Jetson exhibits clear rising trends in frame drops as the replay rate increases,
 peaks at double rate.
 
 ![Load Effect: Frame Drops](../results/figures/load_effect_drops.svg)
-
 
 <!-- ## Load x Platform Interaction -->
 <!-- Fix: n_threads=2, precision=fp32, sequences="all" -->
@@ -464,6 +413,7 @@ the p95 detector latency ~35 ms translates to slightly below 30 Hz.
 
 ![Load x Platform: MOT KPIs](../results/figures/load_platform_mot.svg)
 
+<!-- 
 ### Deployment Effect
 
 Fix: n_threads=2, rate=1.0, sequences="all"
@@ -471,21 +421,15 @@ Fix: n_threads=2, rate=1.0, sequences="all"
 deployments: {PC FP32, Jetson FP16}
 
 - [ ] *bar chart per aspect: bar group by metric, bar for deployment*
-- [ ] *Or make this a paragraph in precision effect section? It's more comfortable to compare visually here though.*
+- [ ] *Or make this a paragraph in precision effect section? It's more comfortable to compare visually here though.* -->
 
 ### Resource Consumption
 
-I only measured the overall system resouce usage while the pipeline was running - not resources of the process itself.
-Due to that, it still at least makes sense to report power usage on Jetson.
+I measured the overall power draw of the Jetson board as reported by jetson-stats during the replay of all the
+sequences. Power draw is generally increased for higher replay rates. The half-precision model uses slightly less power
+overall.
 
-- [ ] *summarise CPU/GPU usage, memory, and power for different configs*
-- [ ] *❓Overlay latency heatmap on 0019 sequence with power consumption*
-
-### Misc
-
-- [ ] *No observed effect on frame drop counts when increasing the QoS queue depth > 1 in the detections handoff to the
-  tracker.*
-- [ ] *Repeated runs on single sequence to characterize variability.*
+![Jetson Power Consumption](../results/figures/jetson_power_distribution_2_threads.svg)
 
 ## Appendix
 
@@ -494,14 +438,16 @@ Due to that, it still at least makes sense to report power usage on Jetson.
 ### CLEAR Metrics
 
 The two core metrics are
+
 | Metric | What it measures | Formula |
-|--------|-----------------|---------|
+| ------ | ---------------- | ------- |
 | **MOTA** | Overall accuracy (detection + association) | $1 - \frac{FN + FP + IDSW}{GT}$ |
 | **MOTP** | Localization precision only | $\frac{\sum IoU_{matched}}{TP}$ |
 
 The CLEAR family in `trackeval` also reports:
+
 | Sub-metric | Meaning |
-|---|---|
+| ---------- | ------- |
 | **MT** (Mostly Tracked) | # GT tracks tracked >80% of their lifetime |
 | **PT** (Partially Tracked) | # GT tracks tracked 20–80% |
 | **ML** (Mostly Lost) | # GT tracks tracked <20% |
@@ -515,6 +461,7 @@ The CLEAR family in `trackeval` also reports:
 | **sMOTA / MOTAL** | Variants that exclude or re-weight certain error types |
 
 ### HOTA (Higher Order Tracking Accuracy)
+
 is widely considered the superior and more balanced metric for evaluating Multi-Object Tracking (MOT) compared to **MOTA
 (Multi-Object Tracking Accuracy)** because it equally weights detection and association accuracy. While **MOTA** is
 heavily biased toward detection performance (explaining over 99% of its score variance based on detection alone) and

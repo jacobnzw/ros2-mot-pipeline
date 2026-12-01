@@ -428,6 +428,7 @@ uv run python scripts/plot_results.py results/results.parquet --effect load-plat
 uv run python scripts/plot_results.py results/results.parquet --effect load-platform-box --output-dir results/figures
 uv run python scripts/plot_results.py results/results.parquet --effect load-platform-extremes --output-dir results/figures
 uv run python scripts/plot_results.py results/results.parquet --effect load-platform-sequence-time --output-dir results/figures
+uv run python scripts/plot_jetson_power.py results/results.parquet --output-dir results/figures
 ```
 
 The first command produces precision-effect figures, comparing FP32 and FP16 for each platform. The second produces
@@ -436,6 +437,11 @@ separately for each platform at FP32 precision. The fourth plots FP32 detector d
 platform and thread count. Its default uses all sequences; add `--sequence 0019` to plot one sequence instead, without
 overwriting the all-sequence plot. Use `--effect all` to generate all sets; `--sequence` then applies only to the load
 plot.
+
+The Jetson power figure compares 1x, 2x and 3x replay with two executor threads, in separate FP32 and FP16 panels.
+The overlaid histograms use common 0.25 W bins, and each configuration is normalized independently as a percentage
+of its power samples. `power_mw` is converted to watts. Measurements cover the entire configuration run, including
+intervals between sequences; they are not per-sequence or process-only power measurements.
 
 The load-platform figure shows pooled detector inference latency for each platform and replay rate at FP32 and two
 threads. Its panels use common logarithmically spaced bins above 1 ms, a shared symmetric-log latency axis (linear below
