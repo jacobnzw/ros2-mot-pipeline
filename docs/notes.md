@@ -157,7 +157,7 @@ Key differences include:
 
 *   **Balanced Scoring**: **HOTA** decomposes into **DetA** (Detection Accuracy) and **AssA** (Association Accuracy), 
     combining them via the geometric mean: $$\text{HOTA}_{\alpha} = \sqrt{\text{DetA}_{\alpha} \cdot \text{AssA}_{\alpha}}.$$ This prevents a tracker from achieving a high score by merely detecting objects well while failing to maintain consistent IDs.
-                                        
+                                          
 *   **Localization**: **HOTA** incorporates localization accuracy directly into its sub-metrics, whereas **MOTA**
     requires a separate metric (**MOTP**) to measure localization, making **HOTA** a more comprehensive single-score
     evaluation.
@@ -326,9 +326,6 @@ A practical production approach
 - Publish lightweight health metrics continuously. Report rates, dropped-frame counts, inference and callback latency
   distributions, message age, and node health as low-rate diagnostics or metrics. Aggregate and publish periodically;
   avoid per-frame INFO logs in production, since logging itself can add I/O and scheduling load.
-- Make live imagery opt-in and lower-cost. Whitelist only necessary topics, and only subscribe to the camera in Foxglove
-  when needed. For routine monitoring, provide a separate low-resolution or lower-rate preview topic. If Foxglove
-  overlays annotations on it, ensure the preview and annotations correspond to the same selected frame timestamps.
 - Record selectively for later analysis. MCAP is a good choice for incident capture, offline visualization, and
   repeatable debugging. But recording is not free: the recorder is another subscriber and writes data to storage. Record
   the topics needed to answer likely questions, use rotating/split files or a bounded capture window, and test CPU, disk
@@ -341,19 +338,6 @@ A practical production approach
 A useful operational split is: lightweight metrics always on; a throttled preview available live; full-resolution
 imagery and detailed traces captured for selected tests or incidents. Use MCAP to preserve evidence, but don’t assume
 recording—or live visualization—has zero impact on the graph.
-
-
-### Visualize 2D Bounding Box Annnotations in Foxglove
-
-```shell
-# Install foxglove bridge
-sudo apt install ros-$ROS_DISTRO-foxglove-bridge
-
-# Launch in separate terminal. Starts: mcap replay, detector, observer, foxglove_bridge
-ros2 launch launch/detector_foxglove_test.launch.py
-
-# Start Foxglove -> "Open Connection" -> "Open"
-```
 
 # ROS Middleware
 

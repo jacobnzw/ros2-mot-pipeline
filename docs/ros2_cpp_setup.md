@@ -116,7 +116,6 @@ commands are needed:
 
 ```bash
 source scripts/ros2_env.zsh
-ros2 launch launch/detector_foxglove_test.launch.py
 ```
 
 For repeated MCAP playback with the detector/tracker test launch, enable its `loop` argument: (optionally combined with

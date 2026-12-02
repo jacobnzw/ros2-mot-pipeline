@@ -4,7 +4,7 @@
   <version>0.1.0</version>
   <description>Object tracking in image pixel space.</description>
   <maintainer email="jacobnzw@gmail.com">Jakub Prüher</maintainer>
-  <license>TODO</license>
+  <license>MIT</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
@@ -19,7 +19,6 @@
   <depend>rclcpp_components</depend>
   <depend>sensor_msgs</depend>
   <depend>vision_msgs</depend>
-  <depend>foxglove_msgs</depend>
   <depend>cv_bridge</depend>
   <depend>eigen</depend>
 

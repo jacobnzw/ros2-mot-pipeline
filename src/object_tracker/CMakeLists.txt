@@ -14,7 +14,6 @@ find_package(rclcpp_components REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(vision_msgs REQUIRED)
-find_package(foxglove_msgs REQUIRED)
 find_package(cv_bridge REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgcodecs imgproc dnn)
 find_package(fmt REQUIRED)
@@ -128,22 +127,6 @@ ament_target_dependencies(yolo_detector_component
 )
 rclcpp_components_register_nodes(yolo_detector_component "object_tracker::YoloDetectorComponent")
 
-# ---------- Observer for YOLO Detector  ----------
-add_library(yolo_detector_observer SHARED src/detector/yolo_detector_observer.cpp)
-target_include_directories(yolo_detector_observer
-  PUBLIC
-  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
-  "$<INSTALL_INTERFACE:include>"
-)
-target_link_libraries(yolo_detector_observer PRIVATE "${cpp_typesupport_target}")
-ament_target_dependencies(yolo_detector_observer
-  PUBLIC
-  rclcpp
-  rclcpp_components
-  vision_msgs
-  foxglove_msgs
-)
-rclcpp_components_register_nodes(yolo_detector_observer "object_tracker::YoloDetectorObserver")
 
 # ---------- ByteTrack Tracker ----------
 add_library(tracker_component SHARED
@@ -167,7 +150,7 @@ ament_target_dependencies(tracker_component
 )
 rclcpp_components_register_nodes(tracker_component "object_tracker::TrackerComponent")
 
-install(TARGETS yolo_onnx onnx_probe pipeline_metrics yolo_detector_component yolo_detector_observer tracker_component
+install(TARGETS yolo_onnx onnx_probe pipeline_metrics yolo_detector_component tracker_component
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION lib/${PROJECT_NAME}
