@@ -9,9 +9,9 @@ not settled on the detection model or tracker.
 
 When detector and tracker are deployed as composable nodes (components) they are packaged as shared library plugins
 rather than standalone executables, which allows both to run in the same single container process and thus benefit from
-*intra*-process communication via shared memory. This reduces overhead and latency compared to having each component
-deployed as a node in a separate process, which would necessitate *inter*-process communication with copy and
-(de)serialization overhead.
+*intra*-process zero-copy communication. This reduces overhead and latency compared to having each component deployed as
+a node in a separate process, which would necessitate *inter*-process communication with copy and (de)serialization
+overhead.
 
 ```mermaid
 flowchart LR
