@@ -60,15 +60,8 @@ vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inf
   }
 
   // Eigen::TensorMap provides multi-dim indexing
-  Eigen::TensorMap<Eigen::Tensor<const float, 3>> output_tensor(output.GetTensorData<float>(), output_shape[0],
-                                                                output_shape[1], output_shape[2]);
-
-  // TODO: use output_tensor indexing support instead of custom value_at accessor
-  // const auto value_at = [&output, channels_first, candidate_count](int64_t feature, int64_t candidate) {
-  //   const size_t index = channels_first ? static_cast<size_t>(feature * candidate_count + candidate)
-  //                                       : static_cast<size_t>(candidate * 84 + feature);
-  //   return output.values[index];
-  // };
+  Eigen::TensorMap<Eigen::Tensor<const float, 3, Eigen::RowMajor>> output_tensor(
+      output.GetTensorData<float>(), output_shape[0], output_shape[1], output_shape[2]);
 
   // TODO: understand this!
   // We're pulling out data from inference.outputs std::vector<OutputTensor> using custom indexing accessor value_at

@@ -14,7 +14,6 @@ struct OutputTensor {
 };
 
 struct InferenceResult {
-  // std::vector<OutputTensor> outputs;
   std::vector<Ort::Value> outputs;
   // Durations measured with an RCL_STEADY_TIME clock.
   double preprocessing_latency_ms{0.0};

@@ -182,15 +182,6 @@ InferenceResult OnnxModel::infer(const cv::Mat &bgr_image) {
       throw std::runtime_error("Expected ONNX model outputs to contain float values");
     }
 
-    // OutputTensor tensor;
-    // tensor.shape = output_info.GetShape();
-    // const size_t value_count = output_info.GetElementCount();
-    // const float *values = output.GetTensorData<float>();
-    // // TODO: avoid copy by result.outputs.push_back(std::move(output))
-    // // TODO: have result.outputs[i] thin wrap the Ort::Value data in Eigen::TensorMap and expose multi-dim access
-    // tensor.values.assign(values, values + value_count);
-    // result.outputs.push_back(std::move(tensor));
-
     result.outputs.push_back(std::move(output));
   }
   return result;
