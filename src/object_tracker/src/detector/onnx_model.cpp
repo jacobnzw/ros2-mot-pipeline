@@ -20,7 +20,7 @@ namespace {
 Ort::SessionOptions make_session_options() {
   Ort::SessionOptions options;
   options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-#ifdef YOLO_ENABLE_CUDA // TODO: understand how these symbols work
+#ifdef YOLO_ENABLE_CUDA
   Ort::CUDAProviderOptions cuda_options;
   options.AppendExecutionProvider_CUDA_V2(*cuda_options);
 #endif
@@ -173,7 +173,7 @@ InferenceResult OnnxModel::infer(const cv::Mat &bgr_image) {
   result.original_width = bgr_image.cols;
   result.original_height = bgr_image.rows;
   result.outputs.reserve(outputs.size());
-  for (const auto &output : outputs) {
+  for (auto &output : outputs) {
     if (!output.IsTensor()) {
       throw std::runtime_error("Expected ONNX model outputs to be tensors");
     }
@@ -182,14 +182,16 @@ InferenceResult OnnxModel::infer(const cv::Mat &bgr_image) {
       throw std::runtime_error("Expected ONNX model outputs to contain float values");
     }
 
-    OutputTensor tensor;
-    tensor.shape = output_info.GetShape();
-    const size_t value_count = output_info.GetElementCount();
-    const float *values = output.GetTensorData<float>();
-    // TODO: avoid copy by result.outputs.push_back(std::move(output))
-    // TODO: have result.outputs[i] thin wrap the Ort::Value data in Eigen::TensorMap and expose multi-dim access
-    tensor.values.assign(values, values + value_count);
-    result.outputs.push_back(std::move(tensor));
+    // OutputTensor tensor;
+    // tensor.shape = output_info.GetShape();
+    // const size_t value_count = output_info.GetElementCount();
+    // const float *values = output.GetTensorData<float>();
+    // // TODO: avoid copy by result.outputs.push_back(std::move(output))
+    // // TODO: have result.outputs[i] thin wrap the Ort::Value data in Eigen::TensorMap and expose multi-dim access
+    // tensor.values.assign(values, values + value_count);
+    // result.outputs.push_back(std::move(tensor));
+
+    result.outputs.push_back(std::move(output));
   }
   return result;
 }

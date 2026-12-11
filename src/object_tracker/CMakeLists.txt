@@ -116,7 +116,7 @@ target_include_directories(yolo_detector_component
   "${ONNXRUNTIME_INCLUDE_DIR}"
   ${OpenCV_INCLUDE_DIRS}
 )
-target_link_libraries(yolo_detector_component PUBLIC yolo_onnx PRIVATE pipeline_metrics "${cpp_typesupport_target}")
+target_link_libraries(yolo_detector_component PUBLIC yolo_onnx PRIVATE Eigen3::Eigen pipeline_metrics "${cpp_typesupport_target}")
 ament_target_dependencies(yolo_detector_component
   PUBLIC
   rclcpp

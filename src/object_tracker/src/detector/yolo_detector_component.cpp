@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <unsupported/Eigen/CXX11/Tensor>
 
 namespace object_tracker {
 namespace {
@@ -36,31 +37,38 @@ vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inf
   if (inference.outputs.size() != 1) {
     throw std::runtime_error("YOLO decoder expects exactly one output tensor");
   }
+
   const auto &output = inference.outputs.front();
-  if (output.shape.size() != 3 || output.shape[0] != 1) {
+  const auto &output_info = output.GetTensorTypeAndShapeInfo();
+  const auto &output_shape = output_info.GetShape();
+
+  if (output_shape.size() != 3 || output_shape[0] != 1) {
     throw std::runtime_error("Expected YOLO output shape [1, 84, N] or [1, N, 84]");
   }
 
   constexpr int64_t feature_count = 4 + static_cast<int64_t>(kCocoClassNames.size());
-  const bool channels_first = output.shape[1] == feature_count;
-  const bool channels_last = output.shape[2] == feature_count;
+  const bool channels_first = output_shape[1] == feature_count;
+  const bool channels_last = output_shape[2] == feature_count;
   if (!channels_first && !channels_last) {
     throw std::runtime_error("Expected 84 YOLO features (4 box values and 80 COCO scores)");
   }
-  const int64_t candidate_count = channels_first ? output.shape[2] : output.shape[1];
-  const auto expected_value_count = static_cast<size_t>(output.shape[1] * output.shape[2]);
-  if (candidate_count <= 0 || output.values.size() != expected_value_count || inference.scale <= 0.0F ||
+  const int64_t candidate_count = channels_first ? output_shape[2] : output_shape[1];
+  const auto expected_value_count = static_cast<size_t>(output_shape[1] * output_shape[2]);
+  if (candidate_count <= 0 || output_info.GetElementCount() != expected_value_count || inference.scale <= 0.0F ||
       inference.original_width <= 0 || inference.original_height <= 0) {
     throw std::runtime_error("YOLO output tensor or letterbox metadata is invalid");
   }
 
-  // TODO: ORT has no convenience multi-dim accessor sugar; tensors are flat arrays
-  // TODO: Use Eigen::Tensor instead of OutputTensor: Eigen::Tensor provides multi-dim indexing
-  const auto value_at = [&output, channels_first, candidate_count](int64_t feature, int64_t candidate) {
-    const size_t index = channels_first ? static_cast<size_t>(feature * candidate_count + candidate)
-                                        : static_cast<size_t>(candidate * 84 + feature);
-    return output.values[index];
-  };
+  // Eigen::TensorMap provides multi-dim indexing
+  Eigen::TensorMap<Eigen::Tensor<const float, 3>> output_tensor(output.GetTensorData<float>(), output_shape[0],
+                                                                output_shape[1], output_shape[2]);
+
+  // TODO: use output_tensor indexing support instead of custom value_at accessor
+  // const auto value_at = [&output, channels_first, candidate_count](int64_t feature, int64_t candidate) {
+  //   const size_t index = channels_first ? static_cast<size_t>(feature * candidate_count + candidate)
+  //                                       : static_cast<size_t>(candidate * 84 + feature);
+  //   return output.values[index];
+  // };
 
   // TODO: understand this!
   // We're pulling out data from inference.outputs std::vector<OutputTensor> using custom indexing accessor value_at
@@ -72,7 +80,7 @@ vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inf
     float score = -std::numeric_limits<float>::infinity();
     for (const auto &mapping : kCocoToKittiClasses) {
       const int class_index = mapping.coco_class_id;
-      const float class_score = value_at(4 + class_index, candidate);
+      const float class_score = output_tensor(0, 4 + class_index, candidate);
       if (class_score > score) {
         score = class_score;
         class_id = class_index;
@@ -83,10 +91,10 @@ vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inf
     }
 
     // Convert BB coordinates from (x,y,w,h) -> (x0,y0,x1,y1)
-    const double center_x = value_at(0, candidate);
-    const double center_y = value_at(1, candidate);
-    const double width = value_at(2, candidate);
-    const double height = value_at(3, candidate);
+    const double center_x = output_tensor(0, 0, candidate);
+    const double center_y = output_tensor(0, 1, candidate);
+    const double width = output_tensor(0, 2, candidate);
+    const double height = output_tensor(0, 3, candidate);
     if (!std::isfinite(center_x) || !std::isfinite(center_y) || !std::isfinite(width) || !std::isfinite(height) ||
         width <= 0.0 || height <= 0.0) {
       continue;

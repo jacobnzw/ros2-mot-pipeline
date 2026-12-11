@@ -41,7 +41,7 @@ int main(int argc, char **argv) {
     std::vector<std::vector<int64_t>> output_shapes;
     output_shapes.reserve(inference.outputs.size());
     for (const auto &output : inference.outputs) {
-      output_shapes.push_back(output.shape);
+      output_shapes.push_back(output.GetTensorTypeAndShapeInfo().GetShape());
     }
     std::cout << fmt::format("{}", output_shapes) << std::endl;
 
