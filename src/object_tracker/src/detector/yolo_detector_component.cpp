@@ -16,6 +16,8 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
+#include <unsupported/Eigen/CXX11/Tensor>
 
 namespace object_tracker {
 namespace {
@@ -26,44 +28,48 @@ struct DetectionCandidate {
   cv::Rect2d box;
 };
 
-vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inference,
-                                                      const std_msgs::msg::Header &header, double confidence_threshold,
-                                                      double nms_threshold) {
-  vision_msgs::msg::Detection2DArray detections_array;
-  detections_array.header = header;
-  auto &detections = detections_array.detections;
-
+std::tuple<int64_t, const Ort::Value &> check_inference_result(const InferenceResult &inference) {
   if (inference.outputs.size() != 1) {
     throw std::runtime_error("YOLO decoder expects exactly one output tensor");
   }
+
   const auto &output = inference.outputs.front();
-  if (output.shape.size() != 3 || output.shape[0] != 1) {
+  const auto &output_info = output.GetTensorTypeAndShapeInfo();
+  const auto &output_shape = output_info.GetShape();
+
+  if (output_shape.size() != 3 || output_shape[0] != 1) {
     throw std::runtime_error("Expected YOLO output shape [1, 84, N] or [1, N, 84]");
   }
 
   constexpr int64_t feature_count = 4 + static_cast<int64_t>(kCocoClassNames.size());
-  const bool channels_first = output.shape[1] == feature_count;
-  const bool channels_last = output.shape[2] == feature_count;
+  const bool channels_first = output_shape[1] == feature_count;
+  const bool channels_last = output_shape[2] == feature_count;
   if (!channels_first && !channels_last) {
     throw std::runtime_error("Expected 84 YOLO features (4 box values and 80 COCO scores)");
   }
-  const int64_t candidate_count = channels_first ? output.shape[2] : output.shape[1];
-  const auto expected_value_count = static_cast<size_t>(output.shape[1] * output.shape[2]);
-  if (candidate_count <= 0 || output.values.size() != expected_value_count || inference.scale <= 0.0F ||
+  const int64_t candidate_count = channels_first ? output_shape[2] : output_shape[1];
+  const auto expected_value_count = static_cast<size_t>(output_shape[1] * output_shape[2]);
+  if (candidate_count <= 0 || output_info.GetElementCount() != expected_value_count || inference.scale <= 0.0F ||
       inference.original_width <= 0 || inference.original_height <= 0) {
     throw std::runtime_error("YOLO output tensor or letterbox metadata is invalid");
   }
 
-  // TODO: ORT has no convenience multi-dim accessor sugar; tensors are flat arrays
-  // TODO: Use Eigen::Tensor instead of OutputTensor: Eigen::Tensor provides multi-dim indexing
-  const auto value_at = [&output, channels_first, candidate_count](int64_t feature, int64_t candidate) {
-    const size_t index = channels_first ? static_cast<size_t>(feature * candidate_count + candidate)
-                                        : static_cast<size_t>(candidate * 84 + feature);
-    return output.values[index];
-  };
+  return {candidate_count, output};
+}
 
-  // TODO: understand this!
-  // We're pulling out data from inference.outputs std::vector<OutputTensor> using custom indexing accessor value_at
+vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inference,
+                                                      const std_msgs::msg::Header &header, double confidence_threshold,
+                                                      double nms_threshold) {
+
+  // Check inference results and get detection candidate count
+  const auto [candidate_count, output] = check_inference_result(inference);
+  const auto &output_shape = output.GetTensorTypeAndShapeInfo().GetShape();
+
+  // Eigen::TensorMap provides multi-dim indexing
+  Eigen::TensorMap<Eigen::Tensor<const float, 3, Eigen::RowMajor>> output_tensor(
+      output.GetTensorData<float>(), output_shape[0], output_shape[1], output_shape[2]);
+
+  // For every detection candidate, find the best class and box
   std::vector<DetectionCandidate> candidates;
   for (int64_t candidate = 0; candidate < candidate_count; ++candidate) {
 
@@ -72,7 +78,7 @@ vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inf
     float score = -std::numeric_limits<float>::infinity();
     for (const auto &mapping : kCocoToKittiClasses) {
       const int class_index = mapping.coco_class_id;
-      const float class_score = value_at(4 + class_index, candidate);
+      const float class_score = output_tensor(0, 4 + class_index, candidate);
       if (class_score > score) {
         score = class_score;
         class_id = class_index;
@@ -83,10 +89,10 @@ vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inf
     }
 
     // Convert BB coordinates from (x,y,w,h) -> (x0,y0,x1,y1)
-    const double center_x = value_at(0, candidate);
-    const double center_y = value_at(1, candidate);
-    const double width = value_at(2, candidate);
-    const double height = value_at(3, candidate);
+    const double center_x = output_tensor(0, 0, candidate);
+    const double center_y = output_tensor(0, 1, candidate);
+    const double width = output_tensor(0, 2, candidate);
+    const double height = output_tensor(0, 3, candidate);
     if (!std::isfinite(center_x) || !std::isfinite(center_y) || !std::isfinite(width) || !std::isfinite(height) ||
         width <= 0.0 || height <= 0.0) {
       continue;
@@ -107,6 +113,12 @@ vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inf
     candidates.push_back({class_id, score, cv::Rect2d(x0, y0, x1 - x0, y1 - y0)});
   }
 
+  // Prepare output array
+  vision_msgs::msg::Detection2DArray detections_array;
+  detections_array.header = header;
+  auto &detections = detections_array.detections;
+
+  // Non-max suppression per class
   for (const auto kitti_class_name : kKittiClassNames) {
 
     std::vector<cv::Rect2d> boxes;
@@ -125,7 +137,7 @@ vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inf
     cv::dnn::NMSBoxes(boxes, scores, static_cast<float>(confidence_threshold), static_cast<float>(nms_threshold),
                       retained_indices);
 
-    // Stuff detections into a std::vector
+    // Stuff NMS approved detections final output structure
     for (const int retained_index : retained_indices) {
       const auto &candidate = candidates[candidate_indices.at(static_cast<size_t>(retained_index))];
 
@@ -150,6 +162,7 @@ vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inf
   std::sort(detections.begin(), detections.end(), [](const auto &left, const auto &right) {
     return left.results.front().hypothesis.score > right.results.front().hypothesis.score;
   });
+
   return detections_array;
 }
 
@@ -244,7 +257,6 @@ YoloDetectorComponent::YoloDetectorComponent(const rclcpp::NodeOptions &options)
   }
 
   // Create subscription for the image_topic and bind callback
-  // TODO: Tune QoS
   const auto image_topic = get_parameter("image_topic").as_string();
   const auto qos_sub = rclcpp::SensorDataQoS().keep_last(q_depth);
   image_sub_ = create_subscription<sensor_msgs::msg::CompressedImage>(
@@ -252,7 +264,6 @@ YoloDetectorComponent::YoloDetectorComponent(const rclcpp::NodeOptions &options)
       [this](const sensor_msgs::msg::CompressedImage::ConstSharedPtr msg) { this->imageCallback(msg); });
 
   // Create publisher for the detection_topic
-  // TODO: Tune QoS
   const auto detection_topic = get_parameter("detection_topic").as_string();
   const auto qos_pub = rclcpp::SensorDataQoS().keep_last(1);
   detections_pub_ = create_publisher<msg::TimedDetection2DArray>(detection_topic, qos_pub);
