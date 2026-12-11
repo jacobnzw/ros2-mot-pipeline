@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 #include <unsupported/Eigen/CXX11/Tensor>
 
 namespace object_tracker {
@@ -27,13 +28,7 @@ struct DetectionCandidate {
   cv::Rect2d box;
 };
 
-vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inference,
-                                                      const std_msgs::msg::Header &header, double confidence_threshold,
-                                                      double nms_threshold) {
-  vision_msgs::msg::Detection2DArray detections_array;
-  detections_array.header = header;
-  auto &detections = detections_array.detections;
-
+std::tuple<int64_t, const Ort::Value &> check_inference_result(const InferenceResult &inference) {
   if (inference.outputs.size() != 1) {
     throw std::runtime_error("YOLO decoder expects exactly one output tensor");
   }
@@ -59,12 +54,22 @@ vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inf
     throw std::runtime_error("YOLO output tensor or letterbox metadata is invalid");
   }
 
+  return {candidate_count, output};
+}
+
+vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inference,
+                                                      const std_msgs::msg::Header &header, double confidence_threshold,
+                                                      double nms_threshold) {
+
+  // Check inference results and get detection candidate count
+  const auto [candidate_count, output] = check_inference_result(inference);
+  const auto &output_shape = output.GetTensorTypeAndShapeInfo().GetShape();
+
   // Eigen::TensorMap provides multi-dim indexing
   Eigen::TensorMap<Eigen::Tensor<const float, 3, Eigen::RowMajor>> output_tensor(
       output.GetTensorData<float>(), output_shape[0], output_shape[1], output_shape[2]);
 
-  // TODO: understand this!
-  // We're pulling out data from inference.outputs std::vector<OutputTensor> using custom indexing accessor value_at
+  // For every detection candidate, find the best class and box
   std::vector<DetectionCandidate> candidates;
   for (int64_t candidate = 0; candidate < candidate_count; ++candidate) {
 
@@ -108,6 +113,12 @@ vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inf
     candidates.push_back({class_id, score, cv::Rect2d(x0, y0, x1 - x0, y1 - y0)});
   }
 
+  // Prepare output array
+  vision_msgs::msg::Detection2DArray detections_array;
+  detections_array.header = header;
+  auto &detections = detections_array.detections;
+
+  // Non-max suppression per class
   for (const auto kitti_class_name : kKittiClassNames) {
 
     std::vector<cv::Rect2d> boxes;
@@ -126,7 +137,7 @@ vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inf
     cv::dnn::NMSBoxes(boxes, scores, static_cast<float>(confidence_threshold), static_cast<float>(nms_threshold),
                       retained_indices);
 
-    // Stuff detections into a std::vector
+    // Stuff NMS approved detections final output structure
     for (const int retained_index : retained_indices) {
       const auto &candidate = candidates[candidate_indices.at(static_cast<size_t>(retained_index))];
 
@@ -151,6 +162,7 @@ vision_msgs::msg::Detection2DArray decode_yolo_output(const InferenceResult &inf
   std::sort(detections.begin(), detections.end(), [](const auto &left, const auto &right) {
     return left.results.front().hypothesis.score > right.results.front().hypothesis.score;
   });
+
   return detections_array;
 }
 
@@ -245,7 +257,6 @@ YoloDetectorComponent::YoloDetectorComponent(const rclcpp::NodeOptions &options)
   }
 
   // Create subscription for the image_topic and bind callback
-  // TODO: Tune QoS
   const auto image_topic = get_parameter("image_topic").as_string();
   const auto qos_sub = rclcpp::SensorDataQoS().keep_last(q_depth);
   image_sub_ = create_subscription<sensor_msgs::msg::CompressedImage>(
@@ -253,7 +264,6 @@ YoloDetectorComponent::YoloDetectorComponent(const rclcpp::NodeOptions &options)
       [this](const sensor_msgs::msg::CompressedImage::ConstSharedPtr msg) { this->imageCallback(msg); });
 
   // Create publisher for the detection_topic
-  // TODO: Tune QoS
   const auto detection_topic = get_parameter("detection_topic").as_string();
   const auto qos_pub = rclcpp::SensorDataQoS().keep_last(1);
   detections_pub_ = create_publisher<msg::TimedDetection2DArray>(detection_topic, qos_pub);
