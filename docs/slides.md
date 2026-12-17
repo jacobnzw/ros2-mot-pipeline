@@ -231,114 +231,99 @@ Understand the following factors for edge deployment:
 
 ---
 
-## Load: Higher input rates expose different failure modes
+## Load: Inference Latency Spread
 
-**Test:** increase replay from 10 Hz to 20 Hz and 30 Hz using FP32, the higher-latency model.
-
-<div class="centered-image">
-  <img src="../results/figures/load_effect_drops.svg" alt="Frame drops by replay rate and platform">
-  <p class="small">Frame drops rise with rate on Jetson; PC drops peak at 2×.</p>
-</div>
-
-- At 3× replay, the input is **30 frames/s**; Jetson detector p95 latency was about **35 ms**, close to the throughput
-  limit.
-- MOT metrics were largely stable as rate increased, with slight HOTA and IDF1 declines on Jetson.
-
-<!-- <div class="takeaway">
-  <strong>Decision:</strong> do not infer sustainable real-time capacity from average latency alone. Track tail latency and drops at the intended operating rate.
-</div> -->
----
-
-## Load: Higher input rates expose different failure modes
-
-**Test:** increase replay from 10 Hz to 20 Hz and 30 Hz using FP32, the higher-latency model.
+**Test:** Use the higher-latency model (FP32) and increase the input `rate` from 10 Hz to 20 Hz and 30 Hz.
 
 <div class="centered-image">
-  <img src="../results/figures/load_platform_inference_boxplot.svg" alt="Inference latency distributions at increasing replay rates">
+  <img src="../results/figures/load_platform_inference_boxplot.svg" alt="Inference latency distributions at increasing replay rates" width="900">
   <p class="small">Inference latency is steadier on Jetson; PC spread grows with rate.</p>
 </div>
 
-- At 3× replay, the input is **30 frames/s**; Jetson detector p95 latency was about **35 ms**, close to the throughput
-  limit.
-- MOT metrics were largely stable as rate increased, with slight HOTA and IDF1 declines on Jetson.
-- Jetson power draw rose with replay rate; FP16 used slightly less power overall.
+- `rate=3.0` (30 Hz) is slightly above the 28.6 Hz p95 pipeline throughput (35 ms p95 E2E latency)
+- MOT metrics were largely stable as `rate` increased, with slight HOTA and IDF1 declines on Jetson.
 
-<!-- <div class="takeaway">
-  <strong>Decision:</strong> do not infer sustainable real-time capacity from average latency alone. Track tail latency and drops at the intended operating rate.
-</div> -->
 ---
 
-## Load: Higher replay rates draw more power
+## Load: Frame Drops vs Input `rate`
+
+**Test:** Use the higher-latency model (FP32) and increase the input `rate` from 10 Hz to 20 Hz and 30 Hz.
+
+<div class="centered-image">
+  <img src="../results/figures/load_effect_drops.svg" alt="Frame drops by replay rate and platform">
+  <!-- <p class="small">Frame drops rise with rate on Jetson; Frame drops peak at 2× on PC.</p> -->
+</div>
+
+<br>
+<div class="takeaway">
+  Frame drops rise with <code>rate</code> on Jetson; Frame drops peak at 2× on PC.
+</div>
+
+---
+
+## Load: Jetson Power Draw vs Input `rate`
 
 <div class="centered-image">
   <img src="../results/figures/jetson_power_distribution_2_threads.svg" alt="Power draw w/ 2 threads for increasing replay rates.">
   <!-- <p class="small">Power draw w/ 2 threads for increasing replay rates.</p> -->
 </div>
 
-
+<br>
 <div class="takeaway">
-  <strong>Takeaway:</strong> Jetson power draw rises with replay rate; FP16 used slightly less power overall.
+  <!-- <strong>Takeaway:</strong>  -->
+  Jetson power draw rises with input <code>rate</code>; FP16 used slightly less power overall.
 </div>
 
 ---
 
-## Precision: FP16 is a Jetson optimization, not a universal one
+## Precision effect: Latency
 
-**Question:** can half precision improve edge responsiveness without materially changing tracking quality?
+**Question:** How does latency change with precision drop (FP32 → FP16)?
 
-<div class="columns">
-<div>
-  <img src="../results/figures/precision_effect_latency.svg" alt="Latency by precision and platform">
+<div class="centered-image">
+  <img src="../results/figures/precision_effect_latency.svg" alt="Latency by precision and platform" width="800">
   <p class="small">Latency</p>
-</div>
-<div>
-  <img src="../results/figures/precision_effect_drops.svg" alt="Frame drops by precision and platform">
-  <p class="small">Frame drops</p>
-</div>
 </div>
 
 - Jetson's FP16 model had lower end-to-end latency than FP32; on PC, FP16 latency tails rose instead.
+- MOT metrics changed only slightly; FP32 was marginally ahead on some scores.
+
+<!-- <div class="takeaway">
+  <strong>Decision:</strong> prefer FP16 as a Jetson candidate, but treat the extra drops as a real trade-off to validate against the application's tolerance.
+</div> -->
+
+---
+
+## Precision effect: Frame drops
+
+**Question:** How does precision drop (FP32 → FP16) affect the pipeline performance?
+
+<div class="centered-image">
+  <img src="../results/figures/precision_effect_drops.svg" alt="Frame drops by precision and platform" width="800">
+  <p class="small">Frame drops</p>
+</div>
+
 - FP16 produced more frame drops on both platforms.
 - MOT metrics changed only slightly; FP32 was marginally ahead on some scores.
 
-<div class="takeaway">
+<!-- <div class="takeaway">
   <strong>Decision:</strong> prefer FP16 as a Jetson candidate, but treat the extra drops as a real trade-off to validate against the application's tolerance.
-</div>
-
----
-
-## Platform comparison (1): “faster” depends on precision and metric
-
-**Question:** what changes when the same pipeline moves from PC to Jetson?
-<div class="centered-image">
-  <img src="../results/figures/platform_effect_latency.svg" alt="Latency comparison between PC and Jetson at matched precision">
-  <p class="small">Latency by platform, at matched precision</p>
-</div>
-
-- At FP32, Jetson had longer end-to-end latency tails; with FP16, the Jetson tails were shorter than PC's.
-- Jetson had better HOTA, IDF1, and MOTP at both precisions in these runs; ID switches and fragmentations were generally lower.
-- FP32 frame drops were nearly halved on Jetson versus PC; FP16 drop counts were comparable.
-
-<!-- <div class="takeaway">
-  <strong>Learning:</strong> platform comparisons need matched precision and multiple KPIs. A single “speed” number hides the deployment trade-offs.
 </div> -->
 
 ---
 
-## Platform comparison (2)
+## MOT Performance: Baseline vs Target Deployment
+
+**Question:** What is tracking performance delta between PC @ FP32 (baseline) vs Jetson @ FP16 (target)?
 
 <div class="centered-image">
-  <img src="../results/figures/platform_effect_mot.svg" alt="Tracking metrics comparing PC and Jetson" width="800">
-  <p class="small">MOT KPIs: PC vs Jetson; FP32 vs FP16</p>
+  <img src="../results/figures/platform_effect_mot.svg" alt="Tracking metrics comparing PC and Jetson" width="650">
+  <!-- <p class="small">MOT KPIs: PC vs Jetson; FP32 vs FP16</p> -->
 </div>
 
-- At FP32, Jetson had longer end-to-end latency tails; with FP16, the Jetson tails were shorter than PC's.
-- Jetson had better HOTA, IDF1, and MOTP at both precisions in these runs; ID switches and fragmentations were generally lower.
-- FP32 frame drops were nearly halved on Jetson versus PC; FP16 drop counts were comparable.
-
-<!-- <div class="takeaway">
-  <strong>Learning:</strong> platform comparisons need matched precision and multiple KPIs. A single “speed” number hides the deployment trade-offs.
-</div> -->
+<div class="takeaway">
+  Target deployment has virtually the same HOTA, IDF1, and MOTP and lower IDSW and Frag than baseline.
+</div>
 
 ---
 
@@ -367,16 +352,13 @@ Understand the following factors for edge deployment:
 <!-- - **Not a universal workload:** KITTI Tracking is the evidence base; scene density, motion, and camera conditions may change results. -->
 - **Not a sustained thermal qualification:** the reported runs do not establish long-duration behavior across all power and ambient conditions.
 
-
-### Next steps
+### Lessons and Improvements
 
 <!-- Measure sensor-to-track latency with the target camera; run sustained thermal/power tests; validate representative scenes and queue-depth policy; repeat on the exact production software stack. -->
 
-Test heavily quantized INT8 detector for latency and accuracy trade-offs.
+- Test heavily quantized INT8 detector for performance trade-offs.
+- Fix GPU clocks (SM and memory) on PC to stabilize performance.
 
 <!-- <div class="takeaway">
   <strong>Takeaway:</strong> this is a measured starting point for edge deployment—not proof that every ROS 2 MOT workload will meet its real-time target.
 </div> -->
-
----
-
