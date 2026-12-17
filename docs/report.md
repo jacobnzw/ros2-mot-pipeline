@@ -504,3 +504,28 @@ Key differences include:
 - **Human Alignment**: Studies show HOTA aligns significantly better with human visual assessment (agreeing with human
   evaluators ~61.6% of the time vs. 38.4% for MOTA), making it the current standard for benchmarking state-of-the-art
   tracking algorithms.
+
+### Other Experiments
+
+#### INT8 Detector Model
+
+
+#### Fix Detector Latency Jitter on PC
+
+Power management of the GPU drops the clock rate, which can cause latency jitter.
+
+Fix GPU clocks (PC setup):
+
+```shell
+nvidia-smi -lgc 1905,1905   # pin SM clocks to max
+nvidia-smi -lmc 1950        # pin memory clocks (if supported)
+```
+
+Unfix clocks:
+
+```shell
+nvidia-smi -rgc
+nvidia-smi -rmc
+```
+
+The Jetson Orin NX has no such deep idle states — its clocks are fixed by nvpmodel/jetson_clocks and don't oscillate, so its p50 ≈ p99.
